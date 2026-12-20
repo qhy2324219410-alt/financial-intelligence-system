@@ -1,40 +1,55 @@
+# Web 服务配置
 server:
   port: ${SERVER_PORT:8080}
+
 spring:
   application:
+    # 应用名称
     name: financial-intelligence-system
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/financial_ai}
+    # PostgreSQL 数据源（需启用 pgvector 扩展）
+    url: ${DB_URL:jdbc:postgresql://192.168.253.81:5432/financial_ai}
     username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:123456}
+    password: ${DB_PASSWORD:langchain123}
   flyway:
+    # 启动时自动执行数据库迁移脚本
     enabled: true
     locations: classpath:db/migration
   data:
     redis:
+      # Redis 用于登录限流、令牌黑名单与会话状态
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
       timeout: 3s
   servlet:
     multipart:
+      # 单文件与单次请求上传大小限制
       max-file-size: 50MB
       max-request-size: 55MB
+
+# 应用自定义配置
 app:
   jwt-secret: ${JWT_SECRET:change-this-very-long-secret-before-production-2026}
   jwt-expiration-hours: ${JWT_EXPIRATION_HOURS:12}
   preview:
+    # LibreOffice 命令与文档转换超时（秒）
     libreoffice-command: ${LIBREOFFICE_COMMAND:soffice}
     timeout-seconds: ${OFFICE_PREVIEW_TIMEOUT_SECONDS:60}
   ai:
+    # 默认 AI 服务配置（可在系统“模型设置”中覆盖）
     base-url: ${AI_BASE_URL:https://api.openai.com/v1}
     api-key: ${AI_API_KEY:}
     chat-model: ${AI_CHAT_MODEL:gpt-4.1-mini}
     embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-3-small}
     embedding-dimensions: ${AI_EMBEDDING_DIMENSIONS:1536}
+
+# 日志级别
 logging:
   level:
     com.rpa: INFO
+
+# Swagger / OpenAPI 文档配置
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
@@ -43,6 +58,8 @@ springdoc:
     display-request-duration: true
   api-docs:
     path: /v3/api-docs
+
+# Flowable 工作流引擎配置
 flowable:
   database-schema-update: true
   async-executor-activate: false

@@ -1,3 +1,5 @@
+-- 新增模型服务配置表及默认配置
+
 CREATE TABLE ai_model_config (
   id BIGSERIAL PRIMARY KEY,
   name VARCHAR(100) NOT NULL,
@@ -12,9 +14,15 @@ CREATE TABLE ai_model_config (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-INSERT INTO ai_model_config(name,provider,base_url,chat_model,embedding_model,embedding_dimensions,temperature,enabled)
-VALUES ('默认模型服务','OPENAI_COMPATIBLE','https://api.openai.com/v1','gpt-4.1-mini','text-embedding-3-small',1536,0.70,TRUE);
 
-INSERT INTO sys_menu(parent_id,name,path,icon,permission,type,sort_order)
-VALUES (7,'模型设置','/ai/settings','settings','ai:settings','MENU',23);
-INSERT INTO sys_role_menu(role_id,menu_id) SELECT 1,id FROM sys_menu WHERE permission='ai:settings';
+-- 默认模型服务
+INSERT INTO ai_model_config(name, provider, base_url, chat_model, embedding_model, embedding_dimensions,
+                           temperature, enabled)
+VALUES ('默认模型服务', 'OPENAI_COMPATIBLE', 'https://api.openai.com/v1', 'gpt-4.1-mini',
+        'text-embedding-3-small', 1536, 0.70, TRUE);
+
+-- 挂载“模型设置”菜单并授权给超级管理员
+INSERT INTO sys_menu(parent_id, name, path, icon, permission, type, sort_order)
+VALUES (7, '模型设置', '/ai/settings', 'settings', 'ai:settings', 'MENU', 23);
+INSERT INTO sys_role_menu(role_id, menu_id)
+SELECT 1, id FROM sys_menu WHERE permission = 'ai:settings';

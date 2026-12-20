@@ -8,14 +8,24 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 
 /** 知识库集合、文档 ETL 和父子切片管理。 */
 @Service
 public class KnowledgeDocumentService {
+
     private static final Logger log = LoggerFactory.getLogger(KnowledgeDocumentService.class);
+    /** 父块最大字符数。 */
     private static final int PARENT_CHARS = 1800;
+    /** 子块最大字符数。 */
     private static final int CHILD_CHARS = 500;
+    /** 相邻子块重叠字符数。 */
     private static final int CHILD_OVERLAP = 100;
 
     private final JdbcClient jdbc;
@@ -33,6 +43,9 @@ public class KnowledgeDocumentService {
         this.etl = etl;
     }
 
+    /**
+     * 查询当前用户有权访问的知识库（公开、本人创建或同部门可见），并统计文档数量。
+     */
     public List<Map<String, Object>> bases(long userId) {
         return jdbc.sql("""
                 SELECT kb.id,kb.name,kb.description,kb.permission_type,kb.created_by,kb.created_at,kb.updated_at,
@@ -49,27 +62,42 @@ public class KnowledgeDocumentService {
                 """).param("uid", userId).query().listOfRows();
     }
 
+    /**
+     * 新建知识库，权限类型默认 PRIVATE。
+     */
     @Transactional
     public long createBase(String name, String description, String permissionType, long userId) {
         String permission = normalizePermission(permissionType);
-        return jdbc.sql("INSERT INTO knowledge_base(name,description,permission_type,created_by) VALUES(:n,:d,:p,:u) RETURNING id")
+        return jdbc.sql("INSERT INTO knowledge_base(name,description,permission_type,created_by) "
+                        + "VALUES(:n,:d,:p,:u) RETURNING id")
                 .param("n", name.trim()).param("d", description).param("p", permission).param("u", userId)
                 .query(Long.class).single();
     }
 
+    /**
+     * 修改知识库信息（仅创建者可写）。
+     */
     @Transactional
     public void updateBase(long id, String name, String description, String permissionType, long userId) {
         ensureBase(id, userId, true);
-        jdbc.sql("UPDATE knowledge_base SET name=:n,description=:d,permission_type=:p,updated_at=now() WHERE id=:id")
-                .param("n", name.trim()).param("d", description).param("p", normalizePermission(permissionType)).param("id", id).update();
+        jdbc.sql("UPDATE knowledge_base SET name=:n,description=:d,permission_type=:p,updated_at=now() "
+                        + "WHERE id=:id")
+                .param("n", name.trim()).param("d", description).param("p", normalizePermission(permissionType))
+                .param("id", id).update();
     }
 
+    /**
+     * 删除知识库（数据库外键级联删除文档与切片）。
+     */
     @Transactional
     public void deleteBase(long id, long userId) {
         ensureBase(id, userId, true);
         jdbc.sql("DELETE FROM knowledge_base WHERE id=:id").param("id", id).update();
     }
 
+    /**
+     * 查询知识库下的文档列表及解析状态。
+     */
     public List<Map<String, Object>> documents(long baseId, long userId) {
         ensureBase(baseId, userId, false);
         return jdbc.sql("""
@@ -81,6 +109,9 @@ public class KnowledgeDocumentService {
                 """).param("baseId", baseId).query().listOfRows();
     }
 
+    /**
+     * 上传文档：保存文件、创建 PENDING 文档记录并触发异步解析；失败时回滚已保存文件。
+     */
     public long upload(long baseId, MultipartFile file, long userId) throws Exception {
         ensureBase(baseId, userId, true);
         Map<String, Object> saved = storage.upload(file, userId);
@@ -91,15 +122,24 @@ public class KnowledgeDocumentService {
                     INSERT INTO knowledge_document(knowledge_base_id,file_id,original_name,status,parser_type,created_by)
                     VALUES(:baseId,:fileId,:name,'PENDING',:parser,:uid) RETURNING id
                     """).param("baseId", baseId).param("fileId", fileId).param("name", originalName)
-                    .param("parser", extension(originalName)).param("uid", userId).query(Long.class).single();
+                    .param("parser", extension(originalName)).param("uid", userId)
+                    .query(Long.class).single();
             etl.processAsync(documentId);
             return documentId;
         } catch (Exception e) {
-            try { storage.delete(jdbc.sql("SELECT * FROM sys_file WHERE id=:id").param("id", fileId).query().singleRow()); } catch (Exception ignored) { }
+            // 文档记录创建失败时清理已上传的物理文件
+            try {
+                storage.delete(jdbc.sql("SELECT * FROM sys_file WHERE id=:id").param("id", fileId)
+                        .query().singleRow());
+            } catch (Exception ignored) {
+            }
             throw e;
         }
     }
 
+    /**
+     * 重新处理文档：重置状态后再次触发异步 ETL。
+     */
     public void reprocess(long documentId, long userId) {
         Map<String, Object> document = document(documentId, userId, true);
         jdbc.sql("UPDATE knowledge_document SET status='PENDING',error_message=NULL,updated_at=now() WHERE id=:id")
@@ -107,139 +147,221 @@ public class KnowledgeDocumentService {
         etl.processAsync(documentId);
     }
 
+    /**
+     * 查询文档切片，可按 PARENT/CHILD 类型过滤。
+     */
     public List<Map<String, Object>> chunks(long documentId, long userId, String type) {
         Map<String, Object> document = document(documentId, userId, false);
         String filter = "";
-        if ("PARENT".equalsIgnoreCase(type) || "CHILD".equalsIgnoreCase(type)) filter = " AND c.chunk_type=:type";
+        if ("PARENT".equalsIgnoreCase(type) || "CHILD".equalsIgnoreCase(type)) {
+            filter = " AND c.chunk_type=:type";
+        }
         var query = jdbc.sql("""
                 SELECT c.id,c.document_id,c.parent_chunk_id,c.chunk_type,c.chunk_index,c.page_number,c.content,
                        c.token_count,c.embedding IS NOT NULL has_embedding,c.metadata,c.created_at
                 FROM knowledge_chunk c WHERE c.document_id=:documentId
                 """ + filter + " ORDER BY c.chunk_type DESC,c.chunk_index LIMIT 2000")
                 .param("documentId", documentId);
-        if (!filter.isBlank()) query.param("type", type.toUpperCase(Locale.ROOT));
+        if (!filter.isBlank()) {
+            query.param("type", type.toUpperCase(Locale.ROOT));
+        }
         return query.query().listOfRows();
     }
 
+    /**
+     * 读取文档并校验所属知识库的访问/写入权限。
+     */
     private Map<String, Object> document(long documentId, long userId, boolean writable) {
         var rows = jdbc.sql("""
                 SELECT d.*,kb.created_by base_creator,kb.permission_type FROM knowledge_document d
                 JOIN knowledge_base kb ON kb.id=d.knowledge_base_id WHERE d.id=:id
                 """).param("id", documentId).query().listOfRows();
-        if (rows.isEmpty()) throw new IllegalArgumentException("知识库文档不存在");
+        if (rows.isEmpty()) {
+            throw new IllegalArgumentException("知识库文档不存在");
+        }
         Map<String, Object> row = rows.getFirst();
         ensureBase(((Number) row.get("knowledge_base_id")).longValue(), userId, writable);
         return row;
     }
 
+    /**
+     * 异步执行文档解析与向量化：抽取文本、生成父子切片并逐条写入 Embedding。
+     */
     @Async("ragTaskExecutor")
     public void processAsync(long documentId) {
         try {
-            jdbc.sql("UPDATE knowledge_document SET status='PROCESSING',error_message=NULL,updated_at=now() WHERE id=:id")
+            jdbc.sql("UPDATE knowledge_document SET status='PROCESSING',error_message=NULL,updated_at=now() "
+                            + "WHERE id=:id")
                     .param("id", documentId).update();
             Map<String, Object> document = jdbc.sql("SELECT * FROM knowledge_document WHERE id=:id")
                     .param("id", documentId).query().singleRow();
             Map<String, Object> file = jdbc.sql("SELECT * FROM sys_file WHERE id=:id AND status='ACTIVE'")
                     .param("id", document.get("file_id")).query().singleRow();
             List<KnowledgeParserService.ParsedPage> pages = parser.parse(file);
-            if (pages.isEmpty()) throw new IllegalArgumentException("文档未提取到有效文本");
+            if (pages.isEmpty()) {
+                throw new IllegalArgumentException("文档未提取到有效文本");
+            }
 
-            jdbc.sql("DELETE FROM knowledge_chunk WHERE document_id=:documentId").param("documentId", documentId).update();
+            // 重新处理时先清除已有切片，保证幂等
+            jdbc.sql("DELETE FROM knowledge_chunk WHERE document_id=:documentId").param("documentId", documentId)
+                    .update();
             int parentCount = 0, childCount = 0, globalIndex = 0;
             for (var page : pages) {
                 for (String parentText : parentChunks(page.text())) {
-                    if (parentText.isBlank()) continue;
-                    long parentId = insertChunk(documentId, null, "PARENT", globalIndex++, page.pageNumber(), parentText, null);
+                    if (parentText.isBlank()) {
+                        continue;
+                    }
+                    long parentId = insertChunk(documentId, null, "PARENT", globalIndex++,
+                            page.pageNumber(), parentText, null);
                     parentCount++;
                     for (String childText : childChunks(parentText)) {
-                        if (childText.isBlank()) continue;
+                        if (childText.isBlank()) {
+                            continue;
+                        }
                         List<Double> vector = ai.embedding(childText);
-                        insertChunk(documentId, parentId, "CHILD", globalIndex++, page.pageNumber(), childText, vector);
+                        insertChunk(documentId, parentId, "CHILD", globalIndex++,
+                                page.pageNumber(), childText, vector);
                         childCount++;
                     }
                 }
             }
-            if (childCount == 0) throw new IllegalArgumentException("文档未生成有效切片");
+            if (childCount == 0) {
+                throw new IllegalArgumentException("文档未生成有效切片");
+            }
             jdbc.sql("""
                     UPDATE knowledge_document SET status='COMPLETED',error_message=NULL,chunk_total=:total,
                     parent_chunk_total=:parents,child_chunk_total=:children,updated_at=now() WHERE id=:id
-                    """).param("total", parentCount + childCount).param("parents", parentCount).param("children", childCount).param("id", documentId).update();
+                    """).param("total", parentCount + childCount).param("parents", parentCount)
+                    .param("children", childCount).param("id", documentId).update();
         } catch (Exception e) {
             String message = Optional.ofNullable(e.getMessage()).orElse("文档解析或向量化失败");
             log.error("知识库文档 ETL 失败，documentId={}: {}", documentId, message, e);
             try {
-                jdbc.sql("UPDATE knowledge_document SET status='FAILED',error_message=:error,updated_at=now() WHERE id=:id")
-                        .param("error", message.substring(0, Math.min(1000, message.length()))).param("id", documentId).update();
+                jdbc.sql("UPDATE knowledge_document SET status='FAILED',error_message=:error,updated_at=now() "
+                                + "WHERE id=:id")
+                        .param("error", message.substring(0, Math.min(1000, message.length())))
+                        .param("id", documentId).update();
             } catch (Exception updateError) {
                 log.error("知识库文档状态更新失败，documentId={}", documentId, updateError);
             }
         }
     }
 
-    private long insertChunk(long documentId, Long parentId, String type, int index, Integer page, String content, List<Double> vector) {
+    /**
+     * 写入单个切片；CHILD 切片同时保存向量，metadata 记录页码与类型。
+     */
+    private long insertChunk(long documentId, Long parentId, String type, int index, Integer page,
+                             String content, List<Double> vector) {
         String embeddingSql = vector == null ? "NULL::vector" : "cast(:embedding AS vector)";
-        String sql = "INSERT INTO knowledge_chunk(document_id,parent_chunk_id,chunk_type,chunk_index,page_number,content,token_count,embedding,metadata) "
+        String sql = "INSERT INTO knowledge_chunk(document_id,parent_chunk_id,chunk_type,chunk_index,"
+                + "page_number,content,token_count,embedding,metadata) "
                 + "VALUES(:documentId,:parentId,:type,:idx,:page,:content,:tokens," + embeddingSql
                 + ",jsonb_build_object('page_number',:page,'chunk_type',:type)) RETURNING id";
-        var statement = jdbc.sql(sql).param("documentId", documentId).param("parentId", parentId).param("type", type)
-                .param("idx", index).param("page", page).param("content", content).param("tokens", estimateTokens(content));
-        if (vector != null) statement.param("embedding", vector.toString());
+        var statement = jdbc.sql(sql).param("documentId", documentId).param("parentId", parentId)
+                .param("type", type).param("idx", index).param("page", page).param("content", content)
+                .param("tokens", estimateTokens(content));
+        if (vector != null) {
+            statement.param("embedding", vector.toString());
+        }
         return statement.query(Long.class).single();
     }
 
+    /**
+     * 校验知识库是否存在及当前用户的访问权限；writable 为 true 时要求必须是创建者。
+     */
     private void ensureBase(long baseId, long userId, boolean writable) {
         var rows = jdbc.sql("""
                 SELECT kb.id,kb.created_by,kb.permission_type,owner.department_id owner_department,viewer.department_id viewer_department
                 FROM knowledge_base kb LEFT JOIN sys_user owner ON owner.id=kb.created_by JOIN sys_user viewer ON viewer.id=:uid
                 WHERE kb.id=:id
                 """).param("id", baseId).param("uid", userId).query().listOfRows();
-        if (rows.isEmpty()) throw new IllegalArgumentException("知识库不存在");
+        if (rows.isEmpty()) {
+            throw new IllegalArgumentException("知识库不存在");
+        }
         Map<String, Object> row = rows.getFirst();
         boolean owner = Objects.equals(((Number) row.get("created_by")).longValue(), userId);
-        boolean department = "DEPARTMENT".equals(row.get("permission_type")) && Objects.equals(row.get("owner_department"), row.get("viewer_department"));
+        boolean department = "DEPARTMENT".equals(row.get("permission_type"))
+                && Objects.equals(row.get("owner_department"), row.get("viewer_department"));
         boolean allowed = owner || "PUBLIC".equals(row.get("permission_type")) || department;
-        if (!allowed || (writable && !owner)) throw new IllegalArgumentException("无权访问或修改该知识库");
+        if (!allowed || (writable && !owner)) {
+            throw new IllegalArgumentException("无权访问或修改该知识库");
+        }
     }
 
+    /**
+     * 按空行切分段落并聚合为父块：普通段落合并至 PARENT_CHARS，超长段落单独再切分。
+     */
     private List<String> parentChunks(String text) {
         var result = new ArrayList<String>();
         String[] paragraphs = text.split("\\n{2,}");
         StringBuilder current = new StringBuilder();
         for (String paragraph : paragraphs) {
-            if (paragraph.isBlank()) continue;
-            if (current.length() > 0 && current.length() + paragraph.length() + 2 > PARENT_CHARS) {
-                result.add(current.toString().trim()); current.setLength(0);
+            if (paragraph.isBlank()) {
+                continue;
             }
-            if (paragraph.length() <= PARENT_CHARS) current.append(paragraph).append("\n\n");
-            else {
-                if (current.length() > 0) { result.add(current.toString().trim()); current.setLength(0); }
+            if (current.length() > 0 && current.length() + paragraph.length() + 2 > PARENT_CHARS) {
+                result.add(current.toString().trim());
+                current.setLength(0);
+            }
+            if (paragraph.length() <= PARENT_CHARS) {
+                current.append(paragraph).append("\n\n");
+            } else {
+                if (current.length() > 0) {
+                    result.add(current.toString().trim());
+                    current.setLength(0);
+                }
                 result.addAll(split(paragraph, PARENT_CHARS, 0));
             }
         }
-        if (current.length() > 0) result.add(current.toString().trim());
+        if (current.length() > 0) {
+            result.add(current.toString().trim());
+        }
         return result;
     }
 
-    private List<String> childChunks(String parent) { return split(parent, CHILD_CHARS, CHILD_OVERLAP); }
+    /** 将父块按固定窗口与重叠长度切分为子块。 */
+    private List<String> childChunks(String parent) {
+        return split(parent, CHILD_CHARS, CHILD_OVERLAP);
+    }
 
+    /**
+     * 定长滑动窗口切分文本，相邻窗口保留 overlap 个字符重叠。
+     */
     private List<String> split(String text, int size, int overlap) {
         var result = new ArrayList<String>();
         int start = 0;
         while (start < text.length()) {
             int end = Math.min(text.length(), start + size);
             String item = text.substring(start, end).trim();
-            if (!item.isBlank()) result.add(item);
-            if (end == text.length()) break;
+            if (!item.isBlank()) {
+                result.add(item);
+            }
+            if (end == text.length()) {
+                break;
+            }
             start = Math.max(start + 1, end - overlap);
         }
         return result;
     }
 
-    private int estimateTokens(String text) { return Math.max(1, text.codePointCount(0, text.length()) / 2); }
+    /** 粗略估算 token 数（按字符数的一半计算，至少为 1）。 */
+    private int estimateTokens(String text) {
+        return Math.max(1, text.codePointCount(0, text.length()) / 2);
+    }
+
+    /** 规范化知识库权限类型为 PRIVATE / DEPARTMENT / PUBLIC。 */
     private String normalizePermission(String value) {
         String p = Optional.ofNullable(value).orElse("PRIVATE").toUpperCase(Locale.ROOT);
-        if (!Set.of("PRIVATE", "DEPARTMENT", "PUBLIC").contains(p)) throw new IllegalArgumentException("知识库权限类型不合法");
+        if (!Set.of("PRIVATE", "DEPARTMENT", "PUBLIC").contains(p)) {
+            throw new IllegalArgumentException("知识库权限类型不合法");
+        }
         return p;
     }
-    private String extension(String name) { int dot = name.lastIndexOf('.'); return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT); }
+
+    /** 提取小写扩展名（不含点），无扩展名返回空串。 */
+    private String extension(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
 }

@@ -7,9 +7,16 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.util.concurrent.Executor;
 
+/**
+ * 异步任务线程池配置。
+ */
 @Configuration
 @EnableAsync
 public class AsyncConfig {
+
+    /**
+     * 知识库文档 ETL 专用线程池，限制并发以避免向量化请求过载。
+     */
     @Bean(name = "ragTaskExecutor")
     public Executor ragTaskExecutor() {
         var executor = new ThreadPoolTaskExecutor();
@@ -17,9 +24,11 @@ public class AsyncConfig {
         executor.setMaxPoolSize(4);
         executor.setQueueCapacity(40);
         executor.setThreadNamePrefix("rag-etl-");
+        // 优雅停机：等待正在处理的 ETL 任务结束
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(30);
         executor.initialize();
         return executor;
     }
+
 }
