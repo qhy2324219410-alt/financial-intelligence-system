@@ -27,8 +27,8 @@ public class SecretCryptoService {
     /** GCM 初始向量长度（字节）。 */
     private static final int IV_LENGTH = 12;
 
-    private final SecretKeySpec key;
-    private final SecureRandom random = new SecureRandom();
+    private static SecretKeySpec key = null;
+    private static final SecureRandom random = new SecureRandom();
 
     public SecretCryptoService(@Value("${app.jwt-secret}") String masterSecret) {
         try {
@@ -45,7 +45,7 @@ public class SecretCryptoService {
     /**
      * 加密明文，输出格式为 Base64(IV + 密文)。
      */
-    public String encrypt(String value) {
+    public static String encrypt(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
@@ -83,6 +83,21 @@ public class SecretCryptoService {
             log.error("API Key 解密失败，请确认 JWT_SECRET 未被修改: {}", e.getMessage(), e);
             throw new IllegalStateException("API Key 解密失败，请确认 JWT_SECRET 未被修改", e);
         }
+    }
+
+    public static void main(String[] args) {
+        try {
+            var masterSecret = "change-this-very-long-secret-before-production-2026";
+            // 将主密钥做 SHA-256 派生，得到固定 256 位 AES 密钥
+            key = new SecretKeySpec(
+                    MessageDigest.getInstance("SHA-256").digest(masterSecret.getBytes(StandardCharsets.UTF_8)),
+                    "AES");
+        } catch (Exception e) {
+            log.error("无法初始化密钥加密组件: {}", e.getMessage(), e);
+            throw new IllegalStateException("无法初始化密钥加密组件", e);
+        }
+        System.err.println(encrypt("sk-2a7f7ee189f34f7bbfff9cde701b375b"));
+
     }
 
 }
