@@ -1,5 +1,7 @@
 package com.rpa.financial_intelligence_system.security;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.User;
@@ -12,6 +14,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class UserPrincipalService implements UserDetailsService {
+
+    private static final Logger log = LoggerFactory.getLogger(UserPrincipalService.class);
 
     private final JdbcClient jdbc;
 
@@ -42,6 +46,8 @@ public class UserPrincipalService implements UserDetailsService {
                 ) x""")
                 .param("u", username).query(String.class).list().stream()
                 .map(SimpleGrantedAuthority::new).toList();
+        log.debug("加载用户认证信息 user={} status={} authorities={}",
+                username, row.get("status"), authorities.size());
         return User.withUsername(username)
                 .password((String) row.get("password"))
                 .disabled(!((Boolean) row.get("status")))

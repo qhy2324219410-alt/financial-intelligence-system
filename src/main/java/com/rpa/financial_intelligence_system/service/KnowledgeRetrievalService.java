@@ -1,5 +1,7 @@
 package com.rpa.financial_intelligence_system.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -14,6 +16,8 @@ import java.util.Objects;
 /** pgvector + PostgreSQL 全文检索 + RRF 融合检索服务。 */
 @Service
 public class KnowledgeRetrievalService {
+
+    private static final Logger log = LoggerFactory.getLogger(KnowledgeRetrievalService.class);
 
     /** RRF（Reciprocal Rank Fusion）平滑常数。 */
     private static final int RRF_K = 60;
@@ -38,8 +42,11 @@ public class KnowledgeRetrievalService {
         if (baseIds == null || baseIds.isEmpty() || query == null || query.isBlank()) {
             return List.of();
         }
+        long start = System.currentTimeMillis();
         List<Long> bases = baseIds.stream().filter(Objects::nonNull).distinct().toList();
         int limit = Math.min(Math.max(topK * 4, 8), 60);
+        log.debug("开始知识库混合检索 userId={} bases={} topK={} queryLength={}",
+                userId, bases, topK, query.length());
         String vector = ai.embedding(query).toString();
 
         // 向量召回：仅针对 CHILD 切片按余弦距离排序
@@ -91,6 +98,8 @@ public class KnowledgeRetrievalService {
             item.childId = ((Number) row.get("id")).longValue();
         }
         if (fusion.isEmpty()) {
+            log.info("知识库混合检索完成 userId={} bases={} 向量召回={} 关键词召回={} 融合返回=0 cost={}ms",
+                    userId, bases, vectorRows.size(), keywordRows.size(), System.currentTimeMillis() - start);
             return List.of();
         }
 
@@ -132,6 +141,9 @@ public class KnowledgeRetrievalService {
             hit.put("keywordScore", item.keywordScore);
             result.add(hit);
         }
+        log.info("知识库混合检索完成 userId={} bases={} 向量召回={} 关键词召回={} 融合返回={} cost={}ms",
+                userId, bases, vectorRows.size(), keywordRows.size(), result.size(),
+                System.currentTimeMillis() - start);
         return result;
     }
 

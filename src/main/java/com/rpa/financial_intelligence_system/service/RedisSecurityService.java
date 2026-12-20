@@ -1,5 +1,7 @@
 package com.rpa.financial_intelligence_system.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -15,6 +17,8 @@ import java.util.Set;
  */
 @Service
 public class RedisSecurityService {
+
+    private static final Logger log = LoggerFactory.getLogger(RedisSecurityService.class);
 
     private final StringRedisTemplate redis;
 
@@ -124,6 +128,7 @@ public class RedisSecurityService {
         tokens.forEach(x -> redis.opsForValue().set("fis:jwt:blacklist:" + x, "1", Duration.ofDays(7)));
         redis.delete(key);
         redis.delete("fis:session:single:" + username);
+        log.info("强制用户下线完成 user={} 清理会话数={}", username, tokens.size());
         return tokens.size();
     }
 
@@ -135,6 +140,7 @@ public class RedisSecurityService {
             return HexFormat.of().formatHex(
                     MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception e) {
+            log.error("计算令牌摘要失败: {}", e.getMessage(), e);
             throw new IllegalStateException(e);
         }
     }

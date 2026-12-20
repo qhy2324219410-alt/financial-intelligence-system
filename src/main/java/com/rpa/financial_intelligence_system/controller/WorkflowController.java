@@ -21,6 +21,8 @@ import org.flowable.engine.history.HistoricProcessInstance;
 import org.flowable.engine.repository.Deployment;
 import org.flowable.engine.repository.ProcessDefinition;
 import org.flowable.task.api.Task;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -51,6 +53,8 @@ import java.util.Optional;
 @RestController
 @RequestMapping("/api/workflow")
 public class WorkflowController {
+
+    private static final Logger log = LoggerFactory.getLogger(WorkflowController.class);
 
     private final JdbcClient jdbc;
     private final ObjectMapper mapper;
@@ -129,6 +133,8 @@ public class WorkflowController {
                 .param("nodes", json(q.nodes())).param("e", q.enabled() == null || q.enabled())
                 .param("u", uid(a)).query(Long.class).single();
         deploy(id, q);
+        log.info("创建并部署流程定义完成 id={} processKey={} name={} user={}",
+                id, q.processKey(), q.name(), a.getName());
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -146,6 +152,7 @@ public class WorkflowController {
                 .param("nodes", json(q.nodes())).param("e", q.enabled() == null || q.enabled())
                 .param("id", id).update();
         deploy(id, q);
+        log.info("修改并重新部署流程定义完成 id={} processKey={} name={}", id, q.processKey(), q.name());
         return ApiResponse.ok();
     }
 
@@ -167,6 +174,7 @@ public class WorkflowController {
             repository.deleteDeployment(deployment);
         }
         jdbc.sql("DELETE FROM wf_definition WHERE id=:id").param("id", id).update();
+        log.info("删除流程定义完成 id={} deploymentId={}", id, deployment);
         return ApiResponse.ok();
     }
 
@@ -195,7 +203,13 @@ public class WorkflowController {
         identity.setAuthenticatedUserId(a.getName());
         try {
             var p = runtime.startProcessInstanceById(pd, q.businessTitle(), vars);
+            log.info("发起流程实例成功 instanceId={} definitionId={} processKey={} title={} user={}",
+                    p.getId(), q.definitionId(), d.get("process_key"), q.businessTitle(), a.getName());
             return ApiResponse.ok(Map.of("id", p.getId(), "processDefinitionId", pd));
+        } catch (RuntimeException e) {
+            log.error("发起流程实例失败 definitionId={} title={} user={}: {}",
+                    q.definitionId(), q.businessTitle(), a.getName(), e.getMessage(), e);
+            throw e;
         } finally {
             identity.setAuthenticatedUserId(null);
         }
@@ -276,10 +290,15 @@ public class WorkflowController {
         }
         if ("APPROVE".equalsIgnoreCase(q.action())) {
             tasks.complete(id, Map.of("approved", true, "lastApprover", a.getName()));
+            log.info("审批通过 taskId={} instanceId={} node={} user={} comment={}",
+                    id, t.getProcessInstanceId(), t.getName(), a.getName(), q.comment());
         } else if ("REJECT".equalsIgnoreCase(q.action())) {
             runtime.deleteProcessInstance(t.getProcessInstanceId(),
                     "REJECTED:" + Optional.ofNullable(q.comment()).orElse(""));
+            log.info("审批驳回 taskId={} instanceId={} node={} user={} comment={}",
+                    id, t.getProcessInstanceId(), t.getName(), a.getName(), q.comment());
         } else {
+            log.warn("审批动作不合法 taskId={} action={} user={}", id, q.action(), a.getName());
             throw new IllegalArgumentException("审批动作不正确");
         }
         return ApiResponse.ok();
@@ -298,6 +317,8 @@ public class WorkflowController {
                 .deploymentId(deployment.getId()).singleResult();
         jdbc.sql("UPDATE wf_definition SET bpmn_xml=:x,deployment_id=:d,process_definition_id=:p WHERE id=:id")
                 .param("x", xml).param("d", deployment.getId()).param("p", pd.getId()).param("id", id).update();
+        log.debug("流程已部署到 Flowable id={} deploymentId={} processDefinitionId={}",
+                id, deployment.getId(), pd.getId());
     }
 
     /**
@@ -333,6 +354,7 @@ public class WorkflowController {
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
+            log.error("BPMN 流程校验解析异常 processKey={}: {}", q.processKey(), e.getMessage(), e);
             throw new IllegalArgumentException("BPMN 流程校验失败：" + e.getMessage());
         }
     }
@@ -391,6 +413,7 @@ public class WorkflowController {
             return mapper.readValue(value, new TypeReference<>() {
             });
         } catch (Exception e) {
+            log.warn("解析流程节点 JSON 失败，返回空列表: {}", e.getMessage());
             return List.of();
         }
     }
@@ -402,6 +425,7 @@ public class WorkflowController {
         try {
             return mapper.writeValueAsString(value);
         } catch (Exception e) {
+            log.warn("序列化流程数据失败: {}", e.getMessage());
             throw new IllegalArgumentException("数据格式错误");
         }
     }

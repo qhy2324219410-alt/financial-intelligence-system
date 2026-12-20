@@ -68,10 +68,12 @@ public class KnowledgeDocumentService {
     @Transactional
     public long createBase(String name, String description, String permissionType, long userId) {
         String permission = normalizePermission(permissionType);
-        return jdbc.sql("INSERT INTO knowledge_base(name,description,permission_type,created_by) "
+        long id = jdbc.sql("INSERT INTO knowledge_base(name,description,permission_type,created_by) "
                         + "VALUES(:n,:d,:p,:u) RETURNING id")
                 .param("n", name.trim()).param("d", description).param("p", permission).param("u", userId)
                 .query(Long.class).single();
+        log.info("创建知识库 baseId={} name={} permission={} userId={}", id, name.trim(), permission, userId);
+        return id;
     }
 
     /**
@@ -80,10 +82,12 @@ public class KnowledgeDocumentService {
     @Transactional
     public void updateBase(long id, String name, String description, String permissionType, long userId) {
         ensureBase(id, userId, true);
+        String permission = normalizePermission(permissionType);
         jdbc.sql("UPDATE knowledge_base SET name=:n,description=:d,permission_type=:p,updated_at=now() "
                         + "WHERE id=:id")
-                .param("n", name.trim()).param("d", description).param("p", normalizePermission(permissionType))
+                .param("n", name.trim()).param("d", description).param("p", permission)
                 .param("id", id).update();
+        log.info("修改知识库 baseId={} name={} permission={} userId={}", id, name.trim(), permission, userId);
     }
 
     /**
@@ -93,6 +97,7 @@ public class KnowledgeDocumentService {
     public void deleteBase(long id, long userId) {
         ensureBase(id, userId, true);
         jdbc.sql("DELETE FROM knowledge_base WHERE id=:id").param("id", id).update();
+        log.info("删除知识库 baseId={} userId={}", id, userId);
     }
 
     /**
@@ -114,6 +119,8 @@ public class KnowledgeDocumentService {
      */
     public long upload(long baseId, MultipartFile file, long userId) throws Exception {
         ensureBase(baseId, userId, true);
+        log.info("上传知识库文档 baseId={} userId={} filename={} size={}",
+                baseId, userId, file.getOriginalFilename(), file.getSize());
         Map<String, Object> saved = storage.upload(file, userId);
         long fileId = ((Number) saved.get("id")).longValue();
         String originalName = String.valueOf(saved.get("name"));
@@ -125,13 +132,17 @@ public class KnowledgeDocumentService {
                     .param("parser", extension(originalName)).param("uid", userId)
                     .query(Long.class).single();
             etl.processAsync(documentId);
+            log.info("知识库文档已创建并提交异步解析 documentId={} baseId={} fileId={}",
+                    documentId, baseId, fileId);
             return documentId;
         } catch (Exception e) {
+            log.error("创建知识库文档失败，准备清理已上传文件 baseId={} fileId={}: {}", baseId, fileId, e.getMessage(), e);
             // 文档记录创建失败时清理已上传的物理文件
             try {
                 storage.delete(jdbc.sql("SELECT * FROM sys_file WHERE id=:id").param("id", fileId)
                         .query().singleRow());
-            } catch (Exception ignored) {
+            } catch (Exception cleanupError) {
+                log.warn("清理知识库上传文件失败 fileId={}: {}", fileId, cleanupError.getMessage());
             }
             throw e;
         }
@@ -145,6 +156,7 @@ public class KnowledgeDocumentService {
         jdbc.sql("UPDATE knowledge_document SET status='PENDING',error_message=NULL,updated_at=now() WHERE id=:id")
                 .param("id", documentId).update();
         etl.processAsync(documentId);
+        log.info("重新提交知识库文档解析 documentId={} userId={}", documentId, userId);
     }
 
     /**
@@ -189,7 +201,9 @@ public class KnowledgeDocumentService {
      */
     @Async("ragTaskExecutor")
     public void processAsync(long documentId) {
+        long start = System.currentTimeMillis();
         try {
+            log.info("开始知识库文档 ETL，documentId={}", documentId);
             jdbc.sql("UPDATE knowledge_document SET status='PROCESSING',error_message=NULL,updated_at=now() "
                             + "WHERE id=:id")
                     .param("id", documentId).update();
@@ -233,6 +247,8 @@ public class KnowledgeDocumentService {
                     parent_chunk_total=:parents,child_chunk_total=:children,updated_at=now() WHERE id=:id
                     """).param("total", parentCount + childCount).param("parents", parentCount)
                     .param("children", childCount).param("id", documentId).update();
+            log.info("知识库文档 ETL 完成，documentId={} 父块={} 子块={} cost={}ms",
+                    documentId, parentCount, childCount, System.currentTimeMillis() - start);
         } catch (Exception e) {
             String message = Optional.ofNullable(e.getMessage()).orElse("文档解析或向量化失败");
             log.error("知识库文档 ETL 失败，documentId={}: {}", documentId, message, e);

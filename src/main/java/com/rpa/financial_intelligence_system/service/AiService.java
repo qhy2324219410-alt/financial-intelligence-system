@@ -2,6 +2,8 @@ package com.rpa.financial_intelligence_system.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedReader;
@@ -23,6 +25,8 @@ import java.util.Map;
 @Service
 public class AiService {
 
+    private static final Logger log = LoggerFactory.getLogger(AiService.class);
+
     private final ObjectMapper mapper;
     private final ModelConfigService configs;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -36,18 +40,24 @@ public class AiService {
      * 非流式对话：向语言模型发送消息并返回内容、模型名与 token 用量。
      */
     public Map<String, Object> chat(List<Map<String, String>> messages, String model, Double temperature) {
+        long start = System.currentTimeMillis();
         var c = configs.active();
         ensure(c.chatApiKey(), "语言模型");
+        String selected = blank(model) ? c.chatModel() : model;
+        log.info("调用语言模型（非流式）model={} messages={}", selected, messages.size());
         var body = new LinkedHashMap<String, Object>();
-        body.put("model", blank(model) ? c.chatModel() : model);
+        body.put("model", selected);
         body.put("messages", messages);
         body.put("temperature", temperature == null ? c.temperature() : temperature);
         body.put("max_tokens", c.maxTokens());
         JsonNode out = post(c.chatApiUrl(), c.chatApiKey(), body);
-        return Map.of(
+        var result = Map.of(
                 "content", out.path("choices").path(0).path("message").path("content").asText(),
                 "model", out.path("model").asText(c.chatModel()),
                 "usage", mapper.convertValue(out.path("usage"), Map.class));
+        log.info("语言模型调用完成（非流式）model={} cost={}ms usage={}",
+                result.get("model"), System.currentTimeMillis() - start, out.path("usage"));
+        return result;
     }
 
     /**
@@ -63,9 +73,11 @@ public class AiService {
      */
     public Map<String, Object> chatStream(List<Map<String, String>> messages, String model, Double temperature,
                                           StreamListener listener) {
+        long start = System.currentTimeMillis();
         var c = configs.active();
         ensure(c.chatApiKey(), "语言模型");
         String selected = blank(model) ? c.chatModel() : model;
+        log.info("调用语言模型（流式）model={} messages={}", selected, messages.size());
         var body = new LinkedHashMap<String, Object>();
         body.put("model", selected);
         body.put("messages", messages);
@@ -84,8 +96,11 @@ public class AiService {
             var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
             if (response.statusCode() / 100 != 2) {
                 try (var input = response.body()) {
+                    String detail = safe(new String(input.readNBytes(1000), StandardCharsets.UTF_8));
+                    log.error("上游模型服务流式调用失败 url={} status={} body={}",
+                            c.chatApiUrl(), response.statusCode(), detail);
                     throw new IllegalArgumentException("模型服务调用失败（HTTP " + response.statusCode() + "）："
-                            + safe(new String(input.readNBytes(1000), StandardCharsets.UTF_8)));
+                            + detail);
                 }
             }
             String currentModel = selected;
@@ -104,8 +119,9 @@ public class AiService {
                     }
                     JsonNode event = mapper.readTree(data);
                     if (event.has("error")) {
-                        throw new IllegalArgumentException(
-                                event.path("error").path("message").asText("模型流式响应失败"));
+                        String message = event.path("error").path("message").asText("模型流式响应失败");
+                        log.error("上游模型服务流式响应返回错误事件 model={} message={}", currentModel, message);
+                        throw new IllegalArgumentException(message);
                     }
                     if (event.hasNonNull("model")) {
                         currentModel = event.path("model").asText(currentModel);
@@ -125,14 +141,18 @@ public class AiService {
             result.put("content", content.toString());
             result.put("model", currentModel);
             result.put("usage", usage);
+            log.info("语言模型调用完成（流式）model={} 内容长度={} cost={}ms usage={}",
+                    currentModel, content.length(), System.currentTimeMillis() - start, usage);
             return result;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            log.error("语言模型流式调用被中断 model={}", selected, e);
             throw new IllegalArgumentException("模型调用已中断");
         } catch (Exception e) {
             if (e instanceof IllegalArgumentException illegal) {
                 throw illegal;
             }
+            log.error("语言模型流式调用异常 model={}: {}", selected, e.getMessage(), e);
             throw new IllegalArgumentException("无法连接模型服务：" + e.getMessage());
         }
     }
@@ -143,14 +163,18 @@ public class AiService {
     public List<Double> embedding(String text) {
         var c = configs.active();
         ensure(c.vectorApiKey(), "向量化服务");
+        log.debug("调用向量化模型 model={} 文本长度={}", c.embeddingModel(), text.length());
         JsonNode out = post(c.vectorBaseUrl() + c.vectorApiPath(), c.vectorApiKey(),
                 Map.of("model", c.embeddingModel(), "input", text));
         var list = new ArrayList<Double>();
         out.path("data").path(0).path("embedding").forEach(x -> list.add(x.asDouble()));
         if (list.size() != c.embeddingDimensions()) {
+            log.error("Embedding 返回维度不一致 model={} 期望={} 实际={}",
+                    c.embeddingModel(), c.embeddingDimensions(), list.size());
             throw new IllegalArgumentException("Embedding 实际维度 " + list.size()
                     + " 与配置维度 " + c.embeddingDimensions() + " 不一致");
         }
+        log.debug("向量化完成 model={} dimensions={}", c.embeddingModel(), list.size());
         return list;
     }
 
@@ -161,13 +185,16 @@ public class AiService {
         var c = configs.active();
         ensure(c.chatApiKey(), "语言模型");
         long start = System.currentTimeMillis();
+        log.info("测试语言模型连通性 url={} model={}", c.chatApiUrl(), c.chatModel());
         JsonNode out = post(c.chatApiUrl(), c.chatApiKey(),
                 Map.of("model", c.chatModel(),
                         "messages", List.of(Map.of("role", "user", "content", "只回复 OK")),
                         "max_tokens", 8, "temperature", 0));
+        long latency = System.currentTimeMillis() - start;
+        log.info("语言模型连通性测试成功 model={} latency={}ms", c.chatModel(), latency);
         return Map.of("success", true, "service", "chat",
                 "model", out.path("model").asText(c.chatModel()),
-                "latencyMs", System.currentTimeMillis() - start);
+                "latencyMs", latency);
     }
 
     /**
@@ -176,15 +203,20 @@ public class AiService {
     public Map<String, Object> testVector() {
         var c = configs.active();
         long start = System.currentTimeMillis();
+        log.info("测试向量化服务连通性 url={} model={}", c.vectorBaseUrl() + c.vectorApiPath(), c.embeddingModel());
         var vector = embedding("向量服务连接测试");
+        long latency = System.currentTimeMillis() - start;
+        log.info("向量化服务连通性测试成功 model={} dimensions={} latency={}ms",
+                c.embeddingModel(), vector.size(), latency);
         return Map.of("success", true, "service", "vector", "model", c.embeddingModel(),
-                "dimensions", vector.size(), "latencyMs", System.currentTimeMillis() - start);
+                "dimensions", vector.size(), "latencyMs", latency);
     }
 
     /**
      * 发送 JSON POST 请求并解析响应体。
      */
     private JsonNode post(String url, String key, Object body) {
+        long start = System.currentTimeMillis();
         try {
             var req = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(90))
@@ -193,18 +225,24 @@ public class AiService {
                     .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
                     .build();
             var res = http.send(req, HttpResponse.BodyHandlers.ofString());
+            long cost = System.currentTimeMillis() - start;
             if (res.statusCode() / 100 != 2) {
-                throw new IllegalArgumentException("模型服务调用失败（HTTP " + res.statusCode() + "）："
-                        + safe(res.body()));
+                String detail = safe(res.body());
+                log.error("上游模型服务调用失败 url={} status={} cost={}ms body={}", url, res.statusCode(), cost, detail);
+                throw new IllegalArgumentException("模型服务调用失败（HTTP " + res.statusCode() + "）：" + detail);
             }
+            log.debug("上游模型服务调用成功 url={} status={} cost={}ms", url, res.statusCode(), cost);
             return mapper.readTree(res.body());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            log.error("模型服务调用被中断 url={}", url, e);
             throw new IllegalArgumentException("模型调用已中断");
         } catch (Exception e) {
             if (e instanceof IllegalArgumentException i) {
                 throw i;
             }
+            log.error("调用上游模型服务异常 url={} cost={}ms: {}",
+                    url, System.currentTimeMillis() - start, e.getMessage(), e);
             throw new IllegalArgumentException("无法连接模型服务：" + e.getMessage());
         }
     }
@@ -212,6 +250,7 @@ public class AiService {
     /** 校验 API Key 是否已配置。 */
     private void ensure(String key, String name) {
         if (blank(key)) {
+            log.warn("{} 尚未配置 API Key，无法发起调用", name);
             throw new IllegalArgumentException(name + "尚未配置 API Key");
         }
     }

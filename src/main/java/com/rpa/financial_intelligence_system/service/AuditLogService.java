@@ -1,6 +1,8 @@
 package com.rpa.financial_intelligence_system.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
@@ -11,6 +13,8 @@ import java.util.Map;
  */
 @Service
 public class AuditLogService {
+
+    private static final Logger log = LoggerFactory.getLogger(AuditLogService.class);
 
     private final JdbcClient jdbc;
     private final ObjectMapper mapper;
@@ -85,6 +89,7 @@ public class AuditLogService {
         try {
             return mapper.writeValueAsString(v);
         } catch (Exception e) {
+            log.debug("审计日志内容序列化失败，回退为普通字符串: {}", e.getMessage());
             return String.valueOf(v);
         }
     }

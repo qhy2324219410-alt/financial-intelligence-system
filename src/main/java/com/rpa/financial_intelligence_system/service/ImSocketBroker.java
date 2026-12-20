@@ -1,6 +1,8 @@
 package com.rpa.financial_intelligence_system.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -20,6 +22,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service
 public class ImSocketBroker extends TextWebSocketHandler {
 
+    private static final Logger log = LoggerFactory.getLogger(ImSocketBroker.class);
+
     private final ObjectMapper mapper;
     private final Map<String, Set<WebSocketSession>> sessions = new ConcurrentHashMap<>();
 
@@ -34,6 +38,7 @@ public class ImSocketBroker extends TextWebSocketHandler {
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         String user = (String) session.getAttributes().get("username");
         if (user == null) {
+            log.warn("WebSocket 连接缺少用户名，拒绝连接 sessionId={}", session.getId());
             session.close(CloseStatus.NOT_ACCEPTABLE);
             return;
         }
@@ -41,6 +46,7 @@ public class ImSocketBroker extends TextWebSocketHandler {
         WebSocketSession safe = new ConcurrentWebSocketSessionDecorator(session, 10_000, 512 * 1024);
         session.getAttributes().put("safeSession", safe);
         sessions.computeIfAbsent(user, k -> ConcurrentHashMap.newKeySet()).add(safe);
+        log.info("WebSocket 连接建立 user={} sessionId={}", user, session.getId());
         send(user, Map.of("event", "CONNECTED", "username", user));
     }
 
@@ -52,7 +58,8 @@ public class ImSocketBroker extends TextWebSocketHandler {
         if ("ping".equalsIgnoreCase(message.getPayload())) {
             try {
                 session.sendMessage(new TextMessage("{\"event\":\"PONG\"}"));
-            } catch (IOException ignored) {
+            } catch (IOException e) {
+                log.debug("回复 WebSocket PONG 失败 sessionId={}: {}", session.getId(), e.getMessage());
             }
         }
     }
@@ -73,6 +80,7 @@ public class ImSocketBroker extends TextWebSocketHandler {
                 }
             }
         }
+        log.info("WebSocket 连接关闭 user={} sessionId={} status={}", user, session.getId(), status);
     }
 
     /**
@@ -80,6 +88,8 @@ public class ImSocketBroker extends TextWebSocketHandler {
      */
     @Override
     public void handleTransportError(WebSocketSession session, Throwable error) throws Exception {
+        log.warn("WebSocket 传输异常 sessionId={} user={}: {}",
+                session.getId(), session.getAttributes().get("username"), error.getMessage());
         if (session.isOpen()) {
             session.close(CloseStatus.SERVER_ERROR);
         }
@@ -103,10 +113,13 @@ public class ImSocketBroker extends TextWebSocketHandler {
                     s.sendMessage(new TextMessage(json));
                     return false;
                 } catch (Exception e) {
+                    log.debug("WebSocket 消息发送失败，移除会话 user={} sessionId={}: {}",
+                            username, s.getId(), e.getMessage());
                     return true;
                 }
             });
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            log.warn("WebSocket 消息序列化或广播失败 user={}: {}", username, e.getMessage());
         }
     }
 

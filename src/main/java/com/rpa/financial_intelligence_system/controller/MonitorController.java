@@ -4,6 +4,8 @@ import com.rpa.financial_intelligence_system.common.ApiResponse;
 import com.sun.management.OperatingSystemMXBean;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,6 +37,8 @@ import java.util.regex.Pattern;
 @RestController
 @RequestMapping("/api/monitor")
 public class MonitorController {
+
+    private static final Logger log = LoggerFactory.getLogger(MonitorController.class);
 
     private final JdbcClient jdbc;
     private final StringRedisTemplate redis;
@@ -71,6 +75,7 @@ public class MonitorController {
             map.put("hostname", InetAddress.getLocalHost().getHostName());
             map.put("ip", InetAddress.getLocalHost().getHostAddress());
         } catch (Exception e) {
+            log.debug("获取本机主机信息失败: {}", e.getMessage());
             map.put("hostname", "unknown");
         }
         long total = os.getTotalMemorySize();
@@ -150,6 +155,7 @@ public class MonitorController {
                 return m;
             });
         } catch (Exception e) {
+            log.warn("Redis 健康检查失败: {}", e.getMessage());
             return Map.of("status", "DOWN", "error",
                     e.getMessage() == null ? "Redis 连接异常" : e.getMessage());
         }
@@ -174,6 +180,7 @@ public class MonitorController {
                     + "WHERE datname=current_database()").query(Long.class).single());
             return m;
         } catch (Exception e) {
+            log.warn("数据库健康检查失败: {}", e.getMessage());
             return Map.of("status", "DOWN", "error",
                     e.getMessage() == null ? "数据库连接异常" : e.getMessage());
         }
@@ -207,6 +214,7 @@ public class MonitorController {
             }
             return fallback;
         } catch (Exception e) {
+            log.debug("读取系统可用内存失败，回退到 JVM 上报值: {}", e.getMessage());
             return fallback;
         }
     }
@@ -226,6 +234,7 @@ public class MonitorController {
         try {
             return Long.parseLong(v);
         } catch (Exception e) {
+            log.debug("监控指标数值解析失败，按 0 处理 value={}", v);
             return 0;
         }
     }

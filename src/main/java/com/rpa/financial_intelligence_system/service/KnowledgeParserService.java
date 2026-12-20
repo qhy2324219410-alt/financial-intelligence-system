@@ -11,6 +11,8 @@ import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 
@@ -25,6 +27,8 @@ import java.util.Optional;
 /** 企业文档文本抽取器。分页文档保留页码，表格文档转换为 Markdown 表格。 */
 @Service
 public class KnowledgeParserService {
+
+    private static final Logger log = LoggerFactory.getLogger(KnowledgeParserService.class);
 
     /**
      * 解析后的单页/单表文本。
@@ -45,19 +49,27 @@ public class KnowledgeParserService {
      * 根据文件扩展名选择解析器，抽取出分页文本。
      */
     public List<ParsedPage> parse(Map<String, Object> file) throws Exception {
+        long start = System.currentTimeMillis();
         String name = String.valueOf(file.get("original_name"));
         String extension = extension(name);
+        log.info("开始解析知识库文档 fileId={} name={} extension={}", file.get("id"), name, extension);
         Resource resource = storage.download(file);
         try (InputStream input = resource.getInputStream()) {
-            return switch (extension) {
+            List<ParsedPage> pages = switch (extension) {
                 case "pdf" -> parsePdf(input);
                 case "docx" -> parseDocx(input);
                 case "doc" -> parseDoc(input);
                 case "xlsx", "xls", "xlsm" -> parseExcel(input);
                 case "md", "markdown", "txt", "csv", "json", "xml", "html" ->
                         List.of(new ParsedPage(1, new String(input.readAllBytes(), StandardCharsets.UTF_8)));
-                default -> throw new IllegalArgumentException("暂不支持将 ." + extension + " 文件解析为知识库文档");
+                default -> {
+                    log.warn("暂不支持解析该文档类型 fileId={} name={} extension={}", file.get("id"), name, extension);
+                    throw new IllegalArgumentException("暂不支持将 ." + extension + " 文件解析为知识库文档");
+                }
             };
+            log.info("知识库文档解析完成 fileId={} 页数={} cost={}ms",
+                    file.get("id"), pages.size(), System.currentTimeMillis() - start);
+            return pages;
         }
     }
 

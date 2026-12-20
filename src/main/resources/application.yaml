@@ -9,18 +9,21 @@ spring:
   datasource:
     # PostgreSQL 数据源（需启用 pgvector 扩展）
     url: ${DB_URL:jdbc:postgresql://192.168.253.81:5432/financial_ai}
-    username: ${DB_USERNAME:postgres}
+    username: ${DB_USERNAME:langchain}
     password: ${DB_PASSWORD:langchain123}
+#  flyway:
+#    # 启动时自动执行数据库迁移脚本
+#    enabled: true
+#    locations: classpath:db/migration
   flyway:
-    # 启动时自动执行数据库迁移脚本
-    enabled: true
-    locations: classpath:db/migration
+    enabled: false
+
   data:
     redis:
       # Redis 用于登录限流、令牌黑名单与会话状态
-      host: ${REDIS_HOST:localhost}
+      host: ${REDIS_HOST:192.168.253.81}
       port: ${REDIS_PORT:6379}
-      password: ${REDIS_PASSWORD:}
+      password: ${REDIS_PASSWORD:redis@123}
       timeout: 3s
   servlet:
     multipart:
@@ -44,8 +47,17 @@ app:
     embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-3-small}
     embedding-dimensions: ${AI_EMBEDDING_DIMENSIONS:1536}
 
-# 日志级别
+# 日志配置：控制台 + 文件滚动输出，包含请求链路 ID 与操作用户
 logging:
+  file:
+    name: logs/financial-intelligence-system.log
+  logback:
+    rollingpolicy:
+      max-file-size: 50MB
+      max-history: 14
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{requestId:-}] [%X{user:-}] [%thread] %logger{40} - %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{requestId:-}] [%X{user:-}] [%thread] %logger{40} - %msg%n"
   level:
     com.rpa: INFO
 

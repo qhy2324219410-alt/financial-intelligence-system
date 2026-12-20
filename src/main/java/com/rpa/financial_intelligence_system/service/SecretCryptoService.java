@@ -1,5 +1,7 @@
 package com.rpa.financial_intelligence_system.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -18,6 +20,8 @@ import java.util.Base64;
 @Service
 public class SecretCryptoService {
 
+    private static final Logger log = LoggerFactory.getLogger(SecretCryptoService.class);
+
     /** GCM 认证标签长度（比特）。 */
     private static final int GCM_TAG_BITS = 128;
     /** GCM 初始向量长度（字节）。 */
@@ -33,6 +37,7 @@ public class SecretCryptoService {
                     MessageDigest.getInstance("SHA-256").digest(masterSecret.getBytes(StandardCharsets.UTF_8)),
                     "AES");
         } catch (Exception e) {
+            log.error("无法初始化密钥加密组件: {}", e.getMessage(), e);
             throw new IllegalStateException("无法初始化密钥加密组件", e);
         }
     }
@@ -55,6 +60,7 @@ public class SecretCryptoService {
             System.arraycopy(encrypted, 0, result, iv.length, encrypted.length);
             return Base64.getEncoder().encodeToString(result);
         } catch (Exception e) {
+            log.error("API Key 加密失败: {}", e.getMessage(), e);
             throw new IllegalStateException("API Key 加密失败", e);
         }
     }
@@ -74,6 +80,7 @@ public class SecretCryptoService {
             c.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
             return new String(c.doFinal(encrypted), StandardCharsets.UTF_8);
         } catch (Exception e) {
+            log.error("API Key 解密失败，请确认 JWT_SECRET 未被修改: {}", e.getMessage(), e);
             throw new IllegalStateException("API Key 解密失败，请确认 JWT_SECRET 未被修改", e);
         }
     }

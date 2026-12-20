@@ -39,7 +39,9 @@ public class KnowledgeEtlService {
      */
     @Async("ragTaskExecutor")
     public void processAsync(long documentId) {
+        long start = System.currentTimeMillis();
         try {
+            log.info("开始知识库文档 ETL，documentId={}", documentId);
             jdbc.sql("UPDATE knowledge_document SET status='PROCESSING',error_message=NULL,updated_at=now() "
                             + "WHERE id=:id")
                     .param("id", documentId).update();
@@ -83,6 +85,8 @@ public class KnowledgeEtlService {
                     parent_chunk_total=:parents,child_chunk_total=:children,updated_at=now() WHERE id=:id
                     """).param("total", parentCount + childCount).param("parents", parentCount)
                     .param("children", childCount).param("id", documentId).update();
+            log.info("知识库文档 ETL 完成，documentId={} 页数={} 父块={} 子块={} cost={}ms",
+                    documentId, pages.size(), parentCount, childCount, System.currentTimeMillis() - start);
         } catch (Exception e) {
             String message = Optional.ofNullable(e.getMessage()).orElse("文档解析或向量化失败");
             log.error("知识库文档 ETL 失败，documentId={}: {}", documentId, message, e);

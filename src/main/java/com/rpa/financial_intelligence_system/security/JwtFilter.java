@@ -7,6 +7,9 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
@@ -19,6 +22,8 @@ import java.io.IOException;
  */
 @Component
 public class JwtFilter extends OncePerRequestFilter {
+
+    private static final Logger log = LoggerFactory.getLogger(JwtFilter.class);
 
     private final JwtService jwt;
     private final UserPrincipalService users;
@@ -42,6 +47,7 @@ public class JwtFilter extends OncePerRequestFilter {
                 var token = header.substring(7);
                 // 已登出的令牌直接放行，由后续鉴权环节拒绝
                 if (redis.blacklisted(token)) {
+                    log.debug("令牌已登出（黑名单），按匿名请求处理 uri={}", req.getRequestURI());
                     chain.doFilter(req, res);
                     return;
                 }
@@ -51,6 +57,7 @@ public class JwtFilter extends OncePerRequestFilter {
                         .anyMatch(x -> x.getAuthority().equals("ROLE_SUPER_ADMIN"));
                 // 普通用户只允许一个有效会话，防止账号在多设备同时登录
                 if (!admin && !redis.singleSessionValid(username, token)) {
+                    log.warn("账号已在其他设备登录，拒绝访问 user={} uri={}", username, req.getRequestURI());
                     res.setStatus(401);
                     res.setContentType("application/json;charset=UTF-8");
                     mapper.writeValue(res.getWriter(),
@@ -59,8 +66,13 @@ public class JwtFilter extends OncePerRequestFilter {
                 }
                 SecurityContextHolder.getContext().setAuthentication(
                         new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities()));
-            } catch (Exception ignored) {
+                req.setAttribute(RequestLogFilter.USER_ATTR, username);
+                MDC.put(RequestLogFilter.USER, username);
+                log.debug("JWT 认证成功 user={} uri={}", username, req.getRequestURI());
+            } catch (Exception e) {
                 // 令牌无效或解析失败时不设置认证信息，交由后续过滤器返回 401
+                log.debug("JWT 解析或认证失败，按匿名请求继续处理 uri={} reason={}",
+                        req.getRequestURI(), e.getMessage());
             }
         }
         chain.doFilter(req, res);

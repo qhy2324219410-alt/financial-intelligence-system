@@ -16,6 +16,9 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -44,6 +47,8 @@ import java.util.Optional;
 @RestController
 @RequestMapping("/api/ai")
 public class AiController {
+
+    private static final Logger log = LoggerFactory.getLogger(AiController.class);
 
     /** 默认只把最相关的少量父块交给模型，避免上下文膨胀和来源卡片过多。 */
     private static final int RAG_TOP_K = 4;
@@ -102,6 +107,8 @@ public class AiController {
     @PreAuthorize("hasAuthority('ai:chat')")
     ApiResponse<?> chat(@Valid @RequestBody ChatReq q, Authentication auth, HttpServletRequest req) {
         long start = System.currentTimeMillis();
+        log.info("AI 对话请求 user={} model={} messages={} knowledgeBases={}",
+                auth.getName(), q.model(), q.messages().size(), q.knowledgeBaseIds());
         try {
             var hits = retrieve(q, uid(auth));
             var messages = withContext(q.messages(), hits);
@@ -109,12 +116,18 @@ public class AiController {
             if (!hits.isEmpty()) {
                 out.put("sources", sourceCards(hits));
             }
+            long cost = System.currentTimeMillis() - start;
             logs.chat(auth.getName(), String.valueOf(out.get("model")), messages, out,
-                    System.currentTimeMillis() - start, "SUCCESS", null, req.getRemoteAddr());
+                    cost, "SUCCESS", null, req.getRemoteAddr());
+            log.info("AI 对话完成 user={} model={} sources={} cost={}ms usage={}",
+                    auth.getName(), out.get("model"), hits.size(), cost, out.get("usage"));
             return ApiResponse.ok(out);
         } catch (RuntimeException e) {
-            logs.chat(auth.getName(), q.model(), q.messages(), null, System.currentTimeMillis() - start,
+            long cost = System.currentTimeMillis() - start;
+            logs.chat(auth.getName(), q.model(), q.messages(), null, cost,
                     "FAILED", e.getMessage(), req.getRemoteAddr());
+            log.warn("AI 对话失败 user={} model={} cost={}ms: {}",
+                    auth.getName(), q.model(), cost, e.getMessage());
             throw e;
         }
     }
@@ -135,7 +148,17 @@ public class AiController {
                 ? createConversation(userId, "新会话")
                 : ownedConversation(q.conversationId(), userId);
         String userContent = lastUserContent(q.messages());
+        log.info("AI 流式对话开始 user={} model={} conversationId={} messages={} knowledgeBases={}",
+                username, q.model(), conversationId, q.messages().size(), q.knowledgeBaseIds());
+        // 虚拟线程不会自动继承 MDC，手动复制请求链路信息
+        Map<String, String> mdc = MDC.getCopyOfContextMap();
+        emitter.onTimeout(() -> log.warn("AI 流式对话超时 user={} conversationId={}", username, conversationId));
+        emitter.onError(ex -> log.warn("AI 流式对话连接异常 user={} conversationId={}: {}",
+                username, conversationId, ex.getMessage()));
         Thread.ofVirtual().name("ai-stream-" + username).start(() -> {
+            if (mdc != null) {
+                MDC.setContextMap(mdc);
+            }
             StringBuilder partial = new StringBuilder();
             try {
                 storeMessage(conversationId, "user", userContent, null, null, "SUCCESS", null);
@@ -153,8 +176,9 @@ public class AiController {
                 if (!hits.isEmpty()) {
                     out.put("sources", sourceCards(hits));
                 }
+                long cost = System.currentTimeMillis() - start;
                 logs.chat(username, String.valueOf(out.get("model")), messages, out,
-                        System.currentTimeMillis() - start, "SUCCESS", null, ip);
+                        cost, "SUCCESS", null, ip);
                 storeMessage(conversationId, "assistant", String.valueOf(out.get("content")),
                         String.valueOf(out.get("model")), usage(out), "SUCCESS", null);
                 jdbc.sql("UPDATE ai_conversation SET model=:m,updated_at=now() WHERE id=:id")
@@ -162,18 +186,26 @@ public class AiController {
                 emitter.send(SseEmitter.event().name("done").data(Map.of("conversationId", conversationId,
                         "model", out.get("model"), "usage", out.get("usage"))));
                 emitter.complete();
+                log.info("AI 流式对话完成 user={} conversationId={} model={} 内容长度={} cost={}ms usage={}",
+                        username, conversationId, out.get("model"), partial.length(), cost, out.get("usage"));
             } catch (Exception e) {
+                long cost = System.currentTimeMillis() - start;
+                log.error("AI 流式对话失败 user={} conversationId={} model={} cost={}ms: {}",
+                        username, conversationId, q.model(), cost, e.getMessage(), e);
                 try {
-                    logs.chat(username, q.model(), q.messages(), null, System.currentTimeMillis() - start,
-                            "FAILED", e.getMessage(), ip);
+                    logs.chat(username, q.model(), q.messages(), null, cost, "FAILED", e.getMessage(), ip);
                     storeMessage(conversationId, "assistant", partial.toString(), q.model(), null,
                             "FAILED", e.getMessage());
                     emitter.send(SseEmitter.event().name("error").data(Map.of("message",
                             Optional.ofNullable(e.getMessage()).orElse("模型流式响应失败"))));
                     emitter.complete();
-                } catch (Exception ignored) {
+                } catch (Exception sendError) {
+                    log.warn("发送 AI 流式错误事件失败 user={} conversationId={}: {}",
+                            username, conversationId, sendError.getMessage());
                     emitter.completeWithError(e);
                 }
+            } finally {
+                MDC.clear();
             }
         });
         return emitter;
@@ -205,7 +237,9 @@ public class AiController {
     @PreAuthorize("hasAuthority('ai:chat')")
     ApiResponse<?> createConversation(@RequestBody(required = false) ConversationReq q, Authentication auth) {
         String title = q == null || q.title() == null || q.title().isBlank() ? "新会话" : q.title().trim();
-        return ApiResponse.ok(Map.of("id", createConversation(uid(auth), title), "title", title));
+        long id = createConversation(uid(auth), title);
+        log.info("新建 AI 会话 user={} conversationId={} title={}", auth.getName(), id, title);
+        return ApiResponse.ok(Map.of("id", id, "title", title));
     }
 
     /**
@@ -236,6 +270,7 @@ public class AiController {
         }
         jdbc.sql("UPDATE ai_conversation SET title=:t,updated_at=now() WHERE id=:id")
                 .param("t", q.title().trim()).param("id", id).update();
+        log.info("重命名 AI 会话 user={} conversationId={} title={}", auth.getName(), id, q.title().trim());
         return ApiResponse.ok();
     }
 
@@ -248,6 +283,7 @@ public class AiController {
     ApiResponse<?> deleteConversation(@PathVariable long id, Authentication auth) {
         ownedConversation(id, uid(auth));
         jdbc.sql("DELETE FROM ai_conversation WHERE id=:id").param("id", id).update();
+        log.info("删除 AI 会话 user={} conversationId={}", auth.getName(), id);
         return ApiResponse.ok();
     }
 
@@ -273,6 +309,7 @@ public class AiController {
                         + "VALUES(:t,:c,cast(:e as vector),:u) RETURNING id")
                 .param("t", q.title()).param("c", q.content()).param("e", v).param("u", userId)
                 .query(Long.class).single();
+        log.info("新增 AI 知识条目 user={} id={} title={}", auth.getName(), id, q.title());
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -286,6 +323,7 @@ public class AiController {
                         + "WHERE id=:id")
                 .param("t", q.title()).param("c", q.content())
                 .param("e", toVector(ai.embedding(q.content()))).param("id", id).update();
+        log.info("修改 AI 知识条目 id={} title={}", id, q.title());
         return ApiResponse.ok();
     }
 
@@ -296,6 +334,7 @@ public class AiController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> del(@PathVariable long id) {
         jdbc.sql("DELETE FROM ai_knowledge WHERE id=:id").param("id", id).update();
+        log.info("删除 AI 知识条目 id={}", id);
         return ApiResponse.ok();
     }
 
@@ -304,11 +343,13 @@ public class AiController {
      */
     @GetMapping("/knowledge/search")
     ApiResponse<?> search(@RequestParam String q, @RequestParam(defaultValue = "5") int limit) {
-        return ApiResponse.ok(jdbc.sql("SELECT id,title,content,1-(embedding <=> cast(:e as vector)) similarity "
+        var rows = jdbc.sql("SELECT id,title,content,1-(embedding <=> cast(:e as vector)) similarity "
                         + "FROM ai_knowledge WHERE embedding IS NOT NULL ORDER BY embedding <=> cast(:e as vector) "
                         + "LIMIT :n")
                 .param("e", toVector(ai.embedding(q)))
-                .param("n", Math.min(Math.max(limit, 1), 20)).query().listOfRows());
+                .param("n", Math.min(Math.max(limit, 1), 20)).query().listOfRows();
+        log.info("AI 知识条目检索 keywordLength={} limit={} 返回={}", q.length(), limit, rows.size());
+        return ApiResponse.ok(rows);
     }
 
     /**
@@ -326,10 +367,13 @@ public class AiController {
     @PostMapping("/settings")
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> addConfig(@Valid @RequestBody ConfigReq q) {
-        return ApiResponse.ok(Map.of("id", configs.save(null, q.name(), q.provider(), q.chatApiUrl(),
+        long id = configs.save(null, q.name(), q.provider(), q.chatApiUrl(),
                 q.chatApiKey(), q.chatModel(), q.temperature(), q.maxTokens(), q.vectorBaseUrl(),
                 q.vectorApiPath(), q.vectorApiKey(), q.embeddingModel(), q.embeddingDimensions(),
-                q.vectorConcurrency(), q.enabled())));
+                q.vectorConcurrency(), q.enabled());
+        log.info("新增模型配置 id={} name={} provider={} chatModel={} chatApiUrl={} enabled={}",
+                id, q.name(), q.provider(), q.chatModel(), q.chatApiUrl(), q.enabled());
+        return ApiResponse.ok(Map.of("id", id));
     }
 
     /**
@@ -341,6 +385,8 @@ public class AiController {
         configs.save(id, q.name(), q.provider(), q.chatApiUrl(), q.chatApiKey(), q.chatModel(),
                 q.temperature(), q.maxTokens(), q.vectorBaseUrl(), q.vectorApiPath(), q.vectorApiKey(),
                 q.embeddingModel(), q.embeddingDimensions(), q.vectorConcurrency(), q.enabled());
+        log.info("修改模型配置 id={} name={} provider={} chatModel={} chatApiUrl={} enabled={}",
+                id, q.name(), q.provider(), q.chatModel(), q.chatApiUrl(), q.enabled());
         return ApiResponse.ok();
     }
 
@@ -351,6 +397,7 @@ public class AiController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> delConfig(@PathVariable long id) {
         configs.delete(id);
+        log.info("删除模型配置 id={}", id);
         return ApiResponse.ok();
     }
 

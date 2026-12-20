@@ -3,6 +3,8 @@ package com.rpa.financial_intelligence_system.controller;
 import com.rpa.financial_intelligence_system.common.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -23,6 +25,8 @@ import java.util.Map;
 @RequestMapping("/api/logs")
 @PreAuthorize("hasAuthority('system:log:list')")
 public class LogController {
+
+    private static final Logger log = LoggerFactory.getLogger(LogController.class);
 
     private final JdbcClient jdbc;
 
@@ -73,6 +77,7 @@ public class LogController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> delete(@PathVariable String type, @PathVariable long id) {
         jdbc.sql("DELETE FROM " + table(type) + " WHERE id=:id").param("id", id).update();
+        log.info("删除审计日志 type={} id={}", type, id);
         return ApiResponse.ok();
     }
 
@@ -91,6 +96,7 @@ public class LogController {
         };
         int count = jdbc.sql("DELETE FROM " + t + " WHERE " + time + " < now() - (:days * interval '1 day')")
                 .param("days", Math.max(1, beforeDays)).update();
+        log.info("清理审计日志 type={} beforeDays={} deleted={}", type, beforeDays, count);
         return ApiResponse.ok(Map.of("deleted", count));
     }
 

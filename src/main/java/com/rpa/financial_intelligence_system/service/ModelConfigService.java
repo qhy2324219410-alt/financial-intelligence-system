@@ -1,5 +1,7 @@
 package com.rpa.financial_intelligence_system.service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -14,6 +16,8 @@ import java.util.Map;
  */
 @Service
 public class ModelConfigService {
+
+    private static final Logger log = LoggerFactory.getLogger(ModelConfigService.class);
 
     /**
      * 运行时使用的模型配置（密钥已解密）。
@@ -42,6 +46,7 @@ public class ModelConfigService {
         var rows = jdbc.sql("SELECT * FROM ai_model_config WHERE enabled ORDER BY id LIMIT 1")
                 .query().listOfRows();
         if (rows.isEmpty()) {
+            log.warn("没有启用的模型配置，无法读取模型参数");
             throw new IllegalArgumentException("没有启用的模型配置，请管理员先在模型设置中启用服务");
         }
         var r = rows.getFirst();
@@ -91,7 +96,7 @@ public class ModelConfigService {
         String chatEncrypted = isNewKey(chatApiKey) ? crypto.encrypt(chatApiKey) : null;
         String vectorEncrypted = isNewKey(vectorApiKey) ? crypto.encrypt(vectorApiKey) : null;
         if (id == null) {
-            return jdbc.sql("INSERT INTO ai_model_config(name,provider,chat_api_url,chat_api_key_encrypted,"
+            long newId = jdbc.sql("INSERT INTO ai_model_config(name,provider,chat_api_url,chat_api_key_encrypted,"
                             + "chat_model,temperature,max_tokens,vector_base_url,vector_api_path,"
                             + "vector_api_key_encrypted,embedding_model,embedding_dimensions,"
                             + "vector_concurrency,enabled) "
@@ -102,6 +107,9 @@ public class ModelConfigService {
                     .param("vp", cleanPath(vectorApiPath)).param("vk", vectorEncrypted)
                     .param("em", embeddingModel).param("d", dimensions).param("vc", concurrency)
                     .param("on", enabled == null || enabled).query(Long.class).single();
+            log.info("新增模型配置 id={} name={} provider={} chatModel={} chatApiUrl={} enabled={}",
+                    newId, name, provider, chatModel, cleanUrl(chatApiUrl), enabled == null || enabled);
+            return newId;
         }
         String extra = (chatEncrypted != null ? ",chat_api_key_encrypted=:ck" : "")
                 + (vectorEncrypted != null ? ",vector_api_key_encrypted=:vk" : "");
@@ -121,6 +129,9 @@ public class ModelConfigService {
             q.param("vk", vectorEncrypted);
         }
         q.update();
+        log.info("修改模型配置 id={} name={} provider={} chatModel={} chatApiUrl={} enabled={} chatKeyUpdated={} vectorKeyUpdated={}",
+                id, name, provider, chatModel, cleanUrl(chatApiUrl), enabled == null || enabled,
+                chatEncrypted != null, vectorEncrypted != null);
         return id;
     }
 
@@ -133,6 +144,7 @@ public class ModelConfigService {
             throw new IllegalArgumentException("当前启用的配置不能删除");
         }
         jdbc.sql("DELETE FROM ai_model_config WHERE id=:id").param("id", id).update();
+        log.info("删除模型配置 id={}", id);
     }
 
     /**

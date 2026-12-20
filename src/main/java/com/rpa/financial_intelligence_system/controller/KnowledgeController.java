@@ -7,6 +7,8 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -31,6 +33,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/knowledge")
 public class KnowledgeController {
+
+    private static final Logger log = LoggerFactory.getLogger(KnowledgeController.class);
 
     private final KnowledgeDocumentService knowledge;
     private final JdbcClient jdbc;
@@ -64,8 +68,9 @@ public class KnowledgeController {
     @PostMapping("/bases")
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> createBase(@Valid @RequestBody BaseReq req, Authentication auth) {
-        return ApiResponse.ok(Map.of("id",
-                knowledge.createBase(req.name(), req.description(), req.permissionType(), uid(auth))));
+        long id = knowledge.createBase(req.name(), req.description(), req.permissionType(), uid(auth));
+        log.info("创建知识库接口完成 user={} baseId={} name={}", auth.getName(), id, req.name());
+        return ApiResponse.ok(Map.of("id", id));
     }
 
     /**
@@ -76,6 +81,7 @@ public class KnowledgeController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> updateBase(@PathVariable long id, @Valid @RequestBody BaseReq req, Authentication auth) {
         knowledge.updateBase(id, req.name(), req.description(), req.permissionType(), uid(auth));
+        log.info("修改知识库接口完成 user={} baseId={} name={}", auth.getName(), id, req.name());
         return ApiResponse.ok();
     }
 
@@ -87,6 +93,7 @@ public class KnowledgeController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> deleteBase(@PathVariable long id, Authentication auth) {
         knowledge.deleteBase(id, uid(auth));
+        log.info("删除知识库接口完成 user={} baseId={}", auth.getName(), id);
         return ApiResponse.ok();
     }
 
@@ -108,7 +115,10 @@ public class KnowledgeController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> upload(@PathVariable long id, @RequestPart("file") MultipartFile file,
                           Authentication auth) throws Exception {
-        return ApiResponse.ok(Map.of("id", knowledge.upload(id, file, uid(auth)), "status", "PENDING"));
+        long documentId = knowledge.upload(id, file, uid(auth));
+        log.info("上传知识库文档接口完成 user={} baseId={} documentId={} filename={}",
+                auth.getName(), id, documentId, file.getOriginalFilename());
+        return ApiResponse.ok(Map.of("id", documentId, "status", "PENDING"));
     }
 
     /**
@@ -119,6 +129,7 @@ public class KnowledgeController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> reprocess(@PathVariable long id, Authentication auth) {
         knowledge.reprocess(id, uid(auth));
+        log.info("重新处理知识库文档接口完成 user={} documentId={}", auth.getName(), id);
         return ApiResponse.ok();
     }
 

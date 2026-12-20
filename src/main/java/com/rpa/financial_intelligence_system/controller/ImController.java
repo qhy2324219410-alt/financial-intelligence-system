@@ -13,6 +13,8 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -47,6 +49,8 @@ import java.util.Optional;
 @RestController
 @RequestMapping("/api/im")
 public class ImController {
+
+    private static final Logger log = LoggerFactory.getLogger(ImController.class);
 
     private final JdbcClient jdbc;
     private final RedisSecurityService redis;
@@ -195,6 +199,7 @@ public class ImController {
         jdbc.sql("INSERT INTO sys_im_member(conversation_id,user_id,member_role) VALUES(:c,:u,'MEMBER') "
                         + "ON CONFLICT DO NOTHING")
                 .param("c", id).param("u", userId).update();
+        log.info("打开单聊会话 conversationId={} user={} targetUserId={}", id, a.getName(), userId);
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -217,6 +222,8 @@ public class ImController {
         });
         insertMessage(id, me, "SYSTEM", name(me) + "创建了群聊", null, null);
         broadcast(id, "CONVERSATION_UPDATED", Map.of("conversationId", id));
+        log.info("创建群聊 conversationId={} name={} owner={} members={}",
+                id, q.name().trim(), a.getName(), q.memberIds().size());
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -265,6 +272,8 @@ public class ImController {
         long messageId = insertMessage(id, me, "TEXT", q.content().trim(), null, q.replyToId());
         var message = message(messageId);
         broadcast(id, "MESSAGE", message);
+        log.info("发送文本消息 conversationId={} sender={} messageId={} replyToId={}",
+                id, a.getName(), messageId, q.replyToId());
         return ApiResponse.ok(message);
     }
 
@@ -284,6 +293,8 @@ public class ImController {
         long messageId = insertMessage(id, me, type, (String) saved.get("name"), fileId, null);
         var message = message(messageId);
         broadcast(id, "MESSAGE", message);
+        log.info("发送文件消息 conversationId={} sender={} messageId={} type={} fileId={} filename={} size={}",
+                id, a.getName(), messageId, type, fileId, saved.get("name"), file.getSize());
         return ApiResponse.ok(message);
     }
 
@@ -368,6 +379,7 @@ public class ImController {
         jdbc.sql("UPDATE sys_im_message SET recalled_at=now(),content=NULL WHERE id=:id")
                 .param("id", messageId).update();
         broadcast(conversationId, "RECALLED", Map.of("conversationId", conversationId, "messageId", messageId));
+        log.info("撤回消息 conversationId={} messageId={} user={}", conversationId, messageId, a.getName());
         return ApiResponse.ok();
     }
 
@@ -423,6 +435,7 @@ public class ImController {
         touch(id);
         insertMessage(id, me, "SYSTEM", name(me) + "邀请新成员加入群聊", null, null);
         broadcast(id, "CONVERSATION_UPDATED", Map.of("conversationId", id));
+        log.info("邀请群成员 conversationId={} operator={} userIds={}", id, a.getName(), q.userIds());
         return ApiResponse.ok();
     }
 
@@ -445,6 +458,7 @@ public class ImController {
         jdbc.sql("DELETE FROM sys_im_member WHERE conversation_id=:c AND user_id=:u")
                 .param("c", id).param("u", userId).update();
         broadcast(id, "CONVERSATION_UPDATED", Map.of("conversationId", id));
+        log.info("移除群成员 conversationId={} operator={} targetUserId={}", id, a.getName(), userId);
         return ApiResponse.ok();
     }
 
@@ -459,6 +473,7 @@ public class ImController {
         jdbc.sql("UPDATE sys_im_conversation SET name=:n,updated_at=now() WHERE id=:c AND type='GROUP'")
                 .param("n", q.name().trim()).param("c", id).update();
         broadcast(id, "CONVERSATION_UPDATED", Map.of("conversationId", id));
+        log.info("修改群聊名称 conversationId={} operator={} name={}", id, a.getName(), q.name().trim());
         return ApiResponse.ok();
     }
 
@@ -595,7 +610,8 @@ public class ImController {
         try {
             return MediaType.parseMediaType(Optional.ofNullable(value).filter(v -> !v.isBlank())
                     .orElse("application/octet-stream"));
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            log.debug("无法解析聊天文件 Content-Type，回退为二进制流 value={}", value);
             return MediaType.APPLICATION_OCTET_STREAM;
         }
     }

@@ -6,6 +6,8 @@ import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.InputStreamResource;
@@ -30,6 +32,8 @@ import java.util.UUID;
  */
 @Service
 public class StorageService {
+
+    private static final Logger log = LoggerFactory.getLogger(StorageService.class);
 
     /**
      * 存储配置（MinIO 密钥已解密）。
@@ -105,6 +109,8 @@ public class StorageService {
             q.param("s", encrypted);
         }
         q.update();
+        log.info("保存存储配置 type={} localPath={} minioEndpoint={} bucket={} userId={} 密钥已更新={}",
+                type, localPath, endpoint, bucket, userId, encrypted != null);
     }
 
     /**
@@ -112,6 +118,8 @@ public class StorageService {
      */
     public Map<String, Object> test() {
         var c = active();
+        log.info("开始测试存储连接 type={} localPath={} minioEndpoint={} bucket={}",
+                c.type(), c.localPath(), c.endpoint(), c.bucket());
         try {
             if (c.type().equals("LOCAL")) {
                 Path p = localRoot(c);
@@ -119,6 +127,7 @@ public class StorageService {
                 if (!Files.isWritable(p)) {
                     throw new IllegalStateException("目录不可写");
                 }
+                log.info("存储连接测试成功 type=LOCAL path={}", p);
                 return Map.of("success", true, "type", "LOCAL", "path", p.toString());
             }
             var client = minio(c);
@@ -127,8 +136,11 @@ public class StorageService {
                 client.makeBucket(MakeBucketArgs.builder().bucket(c.bucket())
                         .region(blank(c.region()) ? null : c.region()).build());
             }
+            log.info("存储连接测试成功 type=MINIO bucket={} bucketCreated={}", c.bucket(), !exists);
             return Map.of("success", true, "type", "MINIO", "bucket", c.bucket());
         } catch (Exception e) {
+            log.error("存储连接测试失败 type={} endpoint={} bucket={}: {}",
+                    c.type(), c.endpoint(), c.bucket(), e.getMessage(), e);
             throw new IllegalArgumentException("存储连接失败：" + e.getMessage());
         }
     }
@@ -173,6 +185,8 @@ public class StorageService {
                 .param("n", safe).param("k", objectKey).param("t", c.type()).param("b", bucket)
                 .param("c", file.getContentType()).param("s", file.getSize()).param("u", userId)
                 .query(Long.class).single();
+        log.info("文件上传成功 fileId={} type={} name={} size={} userId={} objectKey={}",
+                id, c.type(), safe, file.getSize(), userId, objectKey);
         return Map.of("id", id, "name", safe, "size", file.getSize());
     }
 
@@ -183,6 +197,7 @@ public class StorageService {
         if ("LOCAL".equals(f.get("storage_type"))) {
             Path p = projectRoot.resolve((String) f.get("object_key")).normalize();
             if (!p.startsWith(projectRoot) || !Files.exists(p)) {
+                log.warn("本地文件不存在或路径非法 fileId={} objectKey={}", f.get("id"), f.get("object_key"));
                 throw new FileNotFoundException("文件不存在");
             }
             return new FileSystemResource(p);
@@ -206,6 +221,8 @@ public class StorageService {
         }
         jdbc.sql("UPDATE sys_file SET status='DELETED',updated_at=now() WHERE id=:id")
                 .param("id", f.get("id")).update();
+        log.info("删除文件成功 fileId={} name={} storageType={}",
+                f.get("id"), f.get("original_name"), f.get("storage_type"));
     }
 
     /** 解析本地存储根目录（支持绝对路径与相对项目根目录的路径）。 */

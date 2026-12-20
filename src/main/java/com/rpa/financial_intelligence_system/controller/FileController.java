@@ -7,6 +7,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -38,6 +40,8 @@ import java.util.Optional;
 @RestController
 @RequestMapping("/api")
 public class FileController {
+
+    private static final Logger log = LoggerFactory.getLogger(FileController.class);
 
     private final JdbcClient jdbc;
     private final StorageService storage;
@@ -73,8 +77,11 @@ public class FileController {
     @PutMapping("/storage/settings")
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> save(@Valid @RequestBody StorageReq q, Authentication a) {
+        long userId = uid(a);
         storage.save(q.storageType(), q.localPath(), q.minioEndpoint(), q.minioAccessKey(),
-                q.minioSecretKey(), q.minioBucket(), q.minioRegion(), uid(a));
+                q.minioSecretKey(), q.minioBucket(), q.minioRegion(), userId);
+        log.info("保存存储设置 type={} localPath={} minioEndpoint={} bucket={} user={}",
+                q.storageType(), q.localPath(), q.minioEndpoint(), q.minioBucket(), a.getName());
         return ApiResponse.ok();
     }
 
@@ -108,7 +115,10 @@ public class FileController {
     @PostMapping(value = "/files", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAuthority('file:list')")
     ApiResponse<?> upload(@RequestPart("file") MultipartFile file, Authentication a) throws Exception {
-        return ApiResponse.ok(storage.upload(file, uid(a)));
+        var saved = storage.upload(file, uid(a));
+        log.info("上传文件接口完成 user={} fileId={} name={} size={}",
+                a.getName(), saved.get("id"), saved.get("name"), saved.get("size"));
+        return ApiResponse.ok(saved);
     }
 
     /**
@@ -119,6 +129,7 @@ public class FileController {
     @PreAuthorize("hasAuthority('file:list')")
     ResponseEntity<Resource> download(@PathVariable long id) throws Exception {
         var f = file(id);
+        log.info("下载文件 fileId={} name={} storageType={}", id, f.get("original_name"), f.get("storage_type"));
         String name = URLEncoder.encode((String) f.get("original_name"), StandardCharsets.UTF_8)
                 .replace("+", "%20");
         return ResponseEntity.ok()
@@ -137,6 +148,7 @@ public class FileController {
     @PreAuthorize("hasAuthority('file:list')")
     ResponseEntity<Resource> preview(@PathVariable long id) throws Exception {
         var f = file(id);
+        log.info("在线预览文件 fileId={} name={}", id, f.get("original_name"));
         String name = URLEncoder.encode((String) f.get("original_name"), StandardCharsets.UTF_8)
                 .replace("+", "%20");
         return ResponseEntity.ok()
@@ -156,8 +168,10 @@ public class FileController {
     ResponseEntity<Resource> previewPdf(@PathVariable long id) throws Exception {
         var f = file(id);
         if (!officePreview.supports((String) f.get("original_name"))) {
+            log.warn("文件不支持 Office 转 PDF 预览 fileId={} name={}", id, f.get("original_name"));
             throw new IllegalArgumentException("该文件类型无需 Office 转换");
         }
+        log.info("Office 转 PDF 预览开始 fileId={} name={}", id, f.get("original_name"));
         var pdf = officePreview.pdf(f);
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_PDF)
@@ -174,8 +188,10 @@ public class FileController {
     @DeleteMapping("/files/{id}")
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> delete(@PathVariable long id) throws Exception {
-        storage.delete(file(id));
+        var f = file(id);
+        storage.delete(f);
         officePreview.evict(id);
+        log.info("删除文件完成 fileId={} name={}", id, f.get("original_name"));
         return ApiResponse.ok();
     }
 
@@ -198,7 +214,8 @@ public class FileController {
         try {
             return MediaType.parseMediaType(Optional.ofNullable(value).filter(v -> !v.isBlank())
                     .orElse("application/octet-stream"));
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            log.debug("无法解析文件 Content-Type，回退为二进制流 value={}", value);
             return MediaType.APPLICATION_OCTET_STREAM;
         }
     }

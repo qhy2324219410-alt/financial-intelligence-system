@@ -2,12 +2,16 @@ package com.rpa.financial_intelligence_system.controller;
 
 import com.rpa.financial_intelligence_system.common.ApiResponse;
 import com.rpa.financial_intelligence_system.security.JwtService;
+import com.rpa.financial_intelligence_system.security.RequestLogFilter;
 import com.rpa.financial_intelligence_system.service.AuditLogService;
 import com.rpa.financial_intelligence_system.service.RedisSecurityService;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -31,6 +35,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
+
+    private static final Logger log = LoggerFactory.getLogger(AuthController.class);
 
     private final AuthenticationManager auth;
     private final JwtService jwt;
@@ -61,6 +67,7 @@ public class AuthController {
         String ip = clientIp(req);
         String agent = req.getHeader("User-Agent");
         if (!redis.loginAllowed(q.username(), ip)) {
+            log.warn("登录被限流 user={} ip={} reason=失败次数过多", q.username(), ip);
             logs.login(q.username(), ip, agent, false, "登录失败次数过多");
             throw new IllegalArgumentException("登录失败次数过多，请 10 分钟后重试");
         }
@@ -74,10 +81,13 @@ public class AuthController {
             if (!isSuperAdmin(q.username())) {
                 redis.bindSingleSession(q.username(), token, ttl);
             }
+            MDC.put(RequestLogFilter.USER, q.username());
+            log.info("用户登录成功 user={} ip={} ttl={}s", q.username(), ip, ttl.toSeconds());
             logs.login(q.username(), ip, agent, true, "登录成功");
             return ApiResponse.ok(Map.of("token", token, "user", profile(q.username())));
         } catch (AuthenticationException e) {
             redis.loginFailed(q.username(), ip);
+            log.warn("用户登录失败 user={} ip={} reason=用户名或密码错误", q.username(), ip);
             logs.login(q.username(), ip, agent, false, "用户名或密码错误");
             throw new IllegalArgumentException("用户名或密码错误");
         }
@@ -93,6 +103,7 @@ public class AuthController {
         redis.clearSingleSession(username, token);
         redis.unregisterSession(username, token);
         redis.blacklist(token, Duration.ofSeconds(jwt.remainingSeconds(token)));
+        log.info("用户登出成功 user={}", username);
         return ApiResponse.ok();
     }
 

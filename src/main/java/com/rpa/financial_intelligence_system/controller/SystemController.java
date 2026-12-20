@@ -7,6 +7,8 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -31,6 +33,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/system")
 public class SystemController {
+
+    private static final Logger log = LoggerFactory.getLogger(SystemController.class);
 
     private final JdbcClient jdbc;
     private final PasswordEncoder encoder;
@@ -103,6 +107,8 @@ public class SystemController {
                 .param("e", f.email()).param("ph", f.phone()).param("d", f.departmentId())
                 .param("s", f.status() == null || f.status()).query(Long.class).single();
         setUserRoles(id, f.roleIds());
+        log.info("新增用户 id={} username={} departmentId={} roles={}",
+                id, f.username(), f.departmentId(), f.roleIds());
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -118,11 +124,14 @@ public class SystemController {
                 .param("u", f.username()).param("n", f.nickname()).param("e", f.email()).param("ph", f.phone())
                 .param("d", f.departmentId()).param("s", f.status() == null || f.status())
                 .param("id", id).update();
-        if (f.password() != null && !f.password().isBlank()) {
+        boolean passwordChanged = f.password() != null && !f.password().isBlank();
+        if (passwordChanged) {
             jdbc.sql("UPDATE sys_user SET password=:p WHERE id=:id")
                     .param("p", encoder.encode(f.password())).param("id", id).update();
         }
         setUserRoles(id, f.roleIds());
+        log.info("编辑用户 id={} username={} status={} passwordChanged={} roles={}",
+                id, f.username(), f.status(), passwordChanged, f.roleIds());
         return ApiResponse.ok();
     }
 
@@ -136,6 +145,7 @@ public class SystemController {
             throw new IllegalArgumentException("内置管理员不能删除");
         }
         jdbc.sql("DELETE FROM sys_user WHERE id=:id").param("id", id).update();
+        log.info("删除用户 id={}", id);
         return ApiResponse.ok();
     }
 
@@ -149,7 +159,9 @@ public class SystemController {
         String username = jdbc.sql("SELECT username FROM sys_user WHERE id=:id").param("id", id)
                 .query(String.class).optional()
                 .orElseThrow(() -> new IllegalArgumentException("用户不存在"));
-        return ApiResponse.ok(Map.of("sessions", redis.forceLogout(username)));
+        long sessions = redis.forceLogout(username);
+        log.info("强制用户下线 userId={} username={} sessions={}", id, username, sessions);
+        return ApiResponse.ok(Map.of("sessions", sessions));
     }
 
     /**
@@ -186,6 +198,7 @@ public class SystemController {
                 .param("n", f.name()).param("c", f.code()).param("d", f.description())
                 .param("s", f.status() == null || f.status()).query(Long.class).single();
         setRoleMenus(id, f.menuIds());
+        log.info("新增角色 id={} name={} code={} menus={}", id, f.name(), f.code(), f.menuIds());
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -200,6 +213,8 @@ public class SystemController {
                 .param("n", f.name()).param("c", f.code()).param("d", f.description())
                 .param("s", f.status() == null || f.status()).param("id", id).update();
         setRoleMenus(id, f.menuIds());
+        log.info("编辑角色 id={} name={} code={} status={} menus={}",
+                id, f.name(), f.code(), f.status(), f.menuIds());
         return ApiResponse.ok();
     }
 
@@ -213,6 +228,7 @@ public class SystemController {
             throw new IllegalArgumentException("超级管理员角色不能删除");
         }
         jdbc.sql("DELETE FROM sys_role WHERE id=:id").param("id", id).update();
+        log.info("删除角色 id={}", id);
         return ApiResponse.ok();
     }
 
@@ -248,6 +264,7 @@ public class SystemController {
                 .param("pe", f.permission()).param("t", f.type() == null ? "MENU" : f.type())
                 .param("s", f.sortOrder() == null ? 0 : f.sortOrder())
                 .param("v", f.visible() == null || f.visible()).query(Long.class).single();
+        log.info("新增菜单 id={} name={} path={} permission={}", id, f.name(), f.path(), f.permission());
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -262,6 +279,7 @@ public class SystemController {
                 .param("p", f.parentId()).param("n", f.name()).param("pa", f.path()).param("i", f.icon())
                 .param("pe", f.permission()).param("t", f.type()).param("s", f.sortOrder())
                 .param("v", f.visible()).param("id", id).update();
+        log.info("编辑菜单 id={} name={} path={} permission={}", id, f.name(), f.path(), f.permission());
         return ApiResponse.ok();
     }
 
@@ -275,6 +293,7 @@ public class SystemController {
                         + "UNION ALL SELECT m.id FROM sys_menu m JOIN menu_tree t ON m.parent_id=t.id) "
                         + "DELETE FROM sys_menu WHERE id IN (SELECT id FROM menu_tree)")
                 .param("id", id).update();
+        log.info("删除菜单及子孙菜单 id={}", id);
         return ApiResponse.ok();
     }
 
@@ -297,6 +316,7 @@ public class SystemController {
                 .param("p", f.parentId()).param("n", f.name()).param("l", f.leader()).param("ph", f.phone())
                 .param("s", f.sortOrder() == null ? 0 : f.sortOrder())
                 .param("st", f.status() == null || f.status()).query(Long.class).single();
+        log.info("新增部门 id={} name={} parentId={}", id, f.name(), f.parentId());
         return ApiResponse.ok(Map.of("id", id));
     }
 
@@ -310,6 +330,7 @@ public class SystemController {
                         + "status=:st,updated_at=now() WHERE id=:id")
                 .param("p", f.parentId()).param("n", f.name()).param("l", f.leader()).param("ph", f.phone())
                 .param("s", f.sortOrder()).param("st", f.status()).param("id", id).update();
+        log.info("编辑部门 id={} name={} parentId={}", id, f.name(), f.parentId());
         return ApiResponse.ok();
     }
 
@@ -320,6 +341,7 @@ public class SystemController {
     @PreAuthorize("hasAuthority('ROLE_SUPER_ADMIN')")
     ApiResponse<?> delDept(@PathVariable long id) {
         jdbc.sql("DELETE FROM sys_department WHERE id=:id").param("id", id).update();
+        log.info("删除部门 id={}", id);
         return ApiResponse.ok();
     }
 
