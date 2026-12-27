@@ -7,6 +7,8 @@
   <name>Financial Intelligence System</name>
   <properties><java.version>21</java.version><jjwt.version>0.12.6</jjwt.version></properties>
   <dependencies>
+    <!-- [AI-MIG v1.0.1 | 2026-12-27] WebClient 负责调用 FastAPI 和解码 SSE。原 Spring MVC 继续承载对外接口。 -->
+    <dependency><groupId>org.springframework</groupId><artifactId>spring-webflux</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-security</artifactId></dependency>
     <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-jdbc</artifactId></dependency>

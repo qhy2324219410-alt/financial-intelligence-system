@@ -30,3 +30,5 @@ application-local.properties
 # Temporary files
 *.tmp
 *.swp
+# [AI-MIG v1.0.1 | 2026-12-27] 本地服务地址及内部密钥不进入版本库。
+/finance-local.properties

@@ -3,6 +3,13 @@ server:
   port: ${SERVER_PORT:8080}
 
 spring:
+  config:
+    # [AI-MIG v1.0.1 | 2026-12-27] 从工作目录读取本地端口和内部密钥。文件可省略，运行时仍须提供 finance.ai.token。
+    import: optional:file:./finance-local.properties
+  mvc:
+    async:
+      # MVC 异步请求的总超时。AiService.stream 另设相邻 SSE 信号间 165 秒的等待上限。
+      request-timeout: 180s
   application:
     # 应用名称
     name: financial-intelligence-system
@@ -39,13 +46,10 @@ app:
     # LibreOffice 命令与文档转换超时（秒）
     libreoffice-command: ${LIBREOFFICE_COMMAND:soffice}
     timeout-seconds: ${OFFICE_PREVIEW_TIMEOUT_SECONDS:60}
+# [AI-MIG v1.0.1 | 2026-12-27] 这里只配置 FastAPI 根地址。具体供应商、模型名和生成参数由 Python 读取启用配置。
+finance:
   ai:
-    # 默认 AI 服务配置（可在系统“模型设置”中覆盖）
-    base-url: ${AI_BASE_URL:https://api.openai.com/v1}
-    api-key: ${AI_API_KEY:}
-    chat-model: ${AI_CHAT_MODEL:gpt-4.1-mini}
-    embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-3-small}
-    embedding-dimensions: ${AI_EMBEDDING_DIMENSIONS:1536}
+    url: ${FINANCE_AI_URL:http://127.0.0.1:8012}
 
 # 日志配置：控制台 + 文件滚动输出，包含请求链路 ID 与操作用户
 logging:

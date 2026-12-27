@@ -1,27 +1,21 @@
+// [AI-MIG v1.0.1 | 2026-12-27] Java 保留登录和操作日志。AI 请求、回答及 Token 由 app/finance/chat.py 的 finish 统一写入 ai_chat_log。
 package com.rpa.financial_intelligence_system.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
-import java.util.Map;
 
 /**
- * 审计日志服务：写入登录日志、操作日志和模型对话日志。
+ * 审计日志服务：写入登录日志和操作日志。
  */
 @Service
 public class AuditLogService {
 
-    private static final Logger log = LoggerFactory.getLogger(AuditLogService.class);
 
     private final JdbcClient jdbc;
-    private final ObjectMapper mapper;
 
-    public AuditLogService(JdbcClient jdbc, ObjectMapper mapper) {
+    public AuditLogService(JdbcClient jdbc) {
         this.jdbc = jdbc;
-        this.mapper = mapper;
     }
 
     /**
@@ -56,47 +50,6 @@ public class AuditLogService {
                 .param("d", duration)
                 .param("e", clip(error, 1000))
                 .update();
-    }
-
-    /**
-     * 记录模型对话日志（包含请求、响应内容及 token 用量）。
-     */
-    @SuppressWarnings("unchecked")
-    public void chat(String username, String model, Object request, Object response, long duration,
-                     String status, String error, String ip) {
-        Map<String, Object> usage = response instanceof Map<?, ?> m && m.get("usage") instanceof Map<?, ?> u
-                ? (Map<String, Object>) u : Map.of();
-        Object content = response instanceof Map<?, ?> m ? m.get("content") : null;
-        jdbc.sql("INSERT INTO ai_chat_log(username,model,request_content,response_content,prompt_tokens,"
-                        + "completion_tokens,total_tokens,duration_ms,status,error_message,ip_address) "
-                        + "VALUES(:u,:m,:q,:r,:p,:c,:t,:d,:s,:e,:ip)")
-                .param("u", clip(username, 80))
-                .param("m", clip(model, 160))
-                .param("q", json(request))
-                .param("r", content == null ? null : String.valueOf(content))
-                .param("p", number(usage.get("prompt_tokens")))
-                .param("c", number(usage.get("completion_tokens")))
-                .param("t", number(usage.get("total_tokens")))
-                .param("d", duration)
-                .param("s", status)
-                .param("e", clip(error, 1000))
-                .param("ip", clip(ip, 64))
-                .update();
-    }
-
-    /** 将对象序列化为 JSON 字符串，失败时退化为普通字符串。 */
-    private String json(Object v) {
-        try {
-            return mapper.writeValueAsString(v);
-        } catch (Exception e) {
-            log.debug("审计日志内容序列化失败，回退为普通字符串: {}", e.getMessage());
-            return String.valueOf(v);
-        }
-    }
-
-    /** 将 token 数值转换为整型，非数字返回 0。 */
-    private int number(Object v) {
-        return v instanceof Number n ? n.intValue() : 0;
     }
 
     /** 截断超长字段以匹配数据库列长度。 */
